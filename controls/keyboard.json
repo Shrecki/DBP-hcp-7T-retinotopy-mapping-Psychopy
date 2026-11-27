@@ -1,0 +1,6 @@
+{
+  "# what": "Keyboard only: Space is the fixation-task response and the operator's start key on the waiting screen.",
+  "controls": {"SPACE": 0},
+  "controls_to_dismiss": ["SPACE"],
+  "labels": {"SPACE": "Space"}
+}

@@ -1,16 +1,20 @@
-# Retinotopy with GMPD3 and optional VPixx triggering
+# Retinotopy with keyboard or controller responses and optional VPixx triggering
 
-A PsychoPy experiment for presenting retinotopic mapping stimuli during fMRI. It combines precomputed bar, wedge, and ring masks with changing image patterns, displays a central fixation task, and records participant responses from a Current Designs GMPD3 button device.
+A PsychoPy experiment for presenting retinotopic mapping stimuli during fMRI. It combines precomputed bar, wedge, and ring masks with changing image patterns, displays a central fixation task, and records participant responses from the keyboard or a game controller (a Current Designs GMPD3 or an Xbox-layout pad).
 
-The experiment can start from a VPixx PROPixx controller digital input, a scanner keyboard pulse, or a manual Space press. **The GMPD3 is required for participant responses in every presentation mode, including windowed previews.** Schedule validation and synthetic tests can run without connected hardware.
+Each run waits on a **Waiting for trigger** screen and starts on whichever comes first: the scanner (a VPixx PROPixx controller digital input or a scanner keyboard pulse) or the operator's start key. Which controls count as responses, which are the operator's start keys, and how they are named on screen come from a **controls file** (`--controls`); the display, screen geometry, controllers, trigger key and output folder can come from an [fmri-gym](https://github.com/tomov/fmri-gym) **rig file** (`--rig`). A controller is opened only when the controls file binds one. Schedule validation and synthetic tests can run without connected hardware.
 
 ## Project contents
 
 ```text
 retinotopy_gmpd3/
 ├── retinotopy_scanner.py       # Experiment, command-line options, and data saving
-├── gmpd3_input.py             # GMPD3 input and standalone button monitor
+├── config_files.py            # Controls and fmri-gym rig files, fmri-gym control names
+├── controller_input.py        # GMPD3/Xbox-layout controller input and standalone monitor
 ├── scanner_input.py           # VPixx digital-input logging and standalone monitor
+├── controls/
+│   ├── keyboard.json          # Default: Space responds and is the operator's start key
+│   └── gmpd3.json             # All six GMPD3 buttons respond; the operator's Space starts
 ├── test_scanner.py            # Synthetic input and experiment runtime tests
 ├── GMPD3_SETUP.md             # Additional device and lab setup notes
 ├── requirements-original.txt  # Original environment snapshot
@@ -37,7 +41,7 @@ Use a Python environment that can run PsychoPy on the presentation workstation. 
 | `psychopy` | Display, configuration dialog, keyboard input, and flip timestamps |
 | `numpy` | Schedules, image buffers, and response-to-step association |
 | `Pillow` | Loading and composing stimulus images |
-| `pygame` 2.x | GMPD3 input through SDL |
+| `pygame` 2.x | Controller input through SDL; only when the controls file binds a controller |
 | `pypixxlib` | VPixx scanner triggering only |
 
 Throughout this README, `python` means the interpreter used to launch the experiment. Use `python3` instead where appropriate. Install the supporting packages into that same environment:
@@ -46,38 +50,44 @@ Throughout this README, `python` means the interpreter used to launch the experi
 python -m pip install numpy Pillow "pygame>=2,<3"
 ```
 
+`pygame` can be left out on a keyboard-only workstation.
+
 For VPixx sessions, also install the lab's `pypixxlib` package and required VPixx drivers/libraries. `--no-vpixx` avoids loading `pypixxlib`; it does not change how the selected display presents the stimuli.
 
 `requirements-original.txt` records the original environment rather than providing a portable installation recipe. It includes Linux-specific packages and a `pypixxlib` reference to a local archive. Adapt those entries before using it on another workstation. The supplied `.venv`, if present, comes from Linux/Python 3.12 and should be recreated for the target machine.
 
 Run the commands below from the folder containing `retinotopy_scanner.py`. The default asset and output paths are relative to the script, so launching it from another working directory also works.
 
-### Check the GMPD3
+### Check a controller
 
-Set the Current Designs 932 interface to **USB joystick mode**, connect the device, and run:
-
-```sh
-python gmpd3_input.py
-```
-
-Press each of the six buttons and check the printed labels. Exit with **Ctrl+C**.
-
-| SDL button index | Recorded label |
-| --- | --- |
-| 0 | `Y` |
-| 1 | `B` |
-| 2 | `X` |
-| 3 | `LT` |
-| 4 | `A` |
-| 5 | `RT` |
-
-Only button-down events are recorded; stick movement and button releases are ignored. Automatic selection requires one eligible joystick. If selection fails or several devices are connected, use the index in the error's SDL device list:
+For a GMPD3, set the Current Designs 932 interface to **USB joystick mode**. Connect the controller and run:
 
 ```sh
-python gmpd3_input.py --gamepad-index 0
+python controller_input.py
 ```
 
-Use the same `--gamepad-index` when launching the experiment, or enter it in the configuration dialog. See [GMPD3_SETUP.md](GMPD3_SETUP.md) for the mapping reference and lab notes.
+Press each button and check the printed control names. Exit with **Ctrl+C**. Two kinds are read, under fmri-gym's names:
+
+- `current_designs_gamepad3`: a GMPD3, which SDL has no game-controller mapping for, by SDL button number:
+
+  | SDL button index | Control name |
+  | --- | --- |
+  | 0 | `CONTROLLER_BUTTON_Y` |
+  | 1 | `CONTROLLER_BUTTON_B` |
+  | 2 | `CONTROLLER_BUTTON_X` |
+  | 3 | `CONTROLLER_AXIS_TRIGGERLEFT` |
+  | 4 | `CONTROLLER_BUTTON_A` |
+  | 5 | `CONTROLLER_AXIS_TRIGGERRIGHT` |
+
+- `xbox_controller`: any pad SDL maps as a game controller (Xbox, PlayStation, 8BitDo...): every `CONTROLLER_BUTTON_*`, and the two analog triggers, pressed past half their travel.
+
+Only presses are recorded; stick movement and releases are ignored. Automatic selection requires one eligible controller. If selection fails or several devices are connected, use the index in the error's SDL device list, and `--kind` to choose between the two kinds:
+
+```sh
+python controller_input.py --gamepad-index 0
+```
+
+Use the same `--gamepad-index` when launching the experiment, or enter it in the configuration dialog. See [GMPD3_SETUP.md](GMPD3_SETUP.md) for lab notes.
 
 ## Quick start
 
@@ -87,7 +97,7 @@ Use the same `--gamepad-index` when launching the experiment, or enter it in the
 python retinotopy_scanner.py --validate-only --subject 1 --run 1
 ```
 
-This checks schedule lengths and ID ranges, loads the images required by the selected run, and verifies their dimensions. It needs NumPy and Pillow, but does not load PsychoPy, pygame, or VPixx, open a window, or write session files. Full-run validation preloads many images and can use substantial memory. For a short check:
+This checks schedule lengths and ID ranges, loads the images required by the selected run, and verifies their dimensions. It also checks the controls file and, with `--rig`, the rig file, and prints the settings they lead to. It needs NumPy and Pillow, but does not load PsychoPy, pygame, or VPixx, open a window, or write session files. Full-run validation preloads many images and can use substantial memory. For a short check:
 
 ```sh
 python retinotopy_scanner.py --validate-only --subject 1 --run 1 --lead-in 2 --duration 5
@@ -99,17 +109,17 @@ python retinotopy_scanner.py --validate-only --subject 1 --run 1 --lead-in 2 --d
 python retinotopy_scanner.py --no-vpixx --windowed --subject 1 --run 1 --lead-in 2 --duration 30
 ```
 
-Confirm the settings in the dialog, wait for loading and refresh measurement to finish, then press **Space** at the waiting screen. This presents a 30-second, uncalibrated 1024 × 768 preview with two seconds of the initial baseline retained. The GMPD3 must remain connected. Press **Escape** to end the run and save the available data.
+Confirm the settings in the dialog, wait for loading and refresh measurement to finish, then press **Space** at the waiting screen. This presents a 30-second, uncalibrated 1024 × 768 preview with two seconds of the initial baseline retained. The default controls file, `controls/keyboard.json`, makes Space the response too, so no controller is needed; add `--controls controls/gmpd3.json` to answer on a GMPD3, which must then remain connected. Press **Escape** to end the run and save the available data.
 
 ### Run with VPixx scanner triggering
 
 ```sh
-python retinotopy_scanner.py --subject 1 --run 1
+python retinotopy_scanner.py --subject 1 --run 1 --controls controls/gmpd3.json
 ```
 
-VPixx triggering and fullscreen presentation are enabled by default. In the dialog:
+VPixx triggering and fullscreen presentation are enabled by default without a rig file. In the dialog:
 
-1. Select the subject, run, and projector display index.
+1. Select the subject, run, controls file, and projector display index.
 2. Enter the physical full-display width and eye-to-display viewing distance in centimetres.
 3. Keep **Use VPixx for scanner trigger** enabled and enter the lab's verified DIN bit, active level, and number of initial pulses to skip.
 4. Leave duration blank and lead-in at `-1` for the full schedule.
@@ -133,9 +143,54 @@ For a scanner interface that sends the `5` key:
 python retinotopy_scanner.py --no-vpixx --trigger 5 --skip-triggers 4 --subject 1 --run 1
 ```
 
-This skips four key pulses and starts on the fifth. Subsequent `5` pulses are recorded in the response log as `trigger` events. With no explicit `--trigger`, Space is a manual start and starts on one press regardless of `--skip-triggers`. Other trigger interfaces require an adapter.
+This skips four key pulses and starts on the fifth. Subsequent `5` pulses are recorded in the response log as `trigger` events. The trigger key cannot also be a response in the controls file. In every mode, the operator can also start the run with a `controls_to_dismiss` control (Space by default) on one press, regardless of `--skip-triggers`; `_session.json` records what started it in `start_source` (`vpixx_ttl`, `trigger_key` or `operator`). After an operator start, later scanner pulses are logged as `subsequent`, never as the start. Other trigger interfaces require an adapter.
 
-The settings dialog appears by default and can override command-line values. Add `--no-dialog` to use the supplied arguments directly. A single launch presents one run; launch again for the next run.
+### Run from an fmri-gym rig file, without the dialog
+
+```sh
+python retinotopy_scanner.py --subject 1 --run 3 --rig ../fmri-gym/configs/BC/rigs/3T_MIT_GMPD3.json --controls controls/gmpd3.json
+```
+
+With `--subject`, `--run`, `--rig` and `--controls` all given, no settings dialog opens: the experiment window loads the stimuli, measures the refresh rate, and stops at the **Waiting for trigger** screen. Here the rig puts it fullscreen on display 1, calibrates the visual angle from the rig's 44.5 cm screen width at 122 cm, and starts on the scanner's `5` key or the operator's Space, whichever comes first. A rig starts the run on its own scanner key, so VPixx is off unless `--vpixx` is given.
+
+The settings dialog otherwise appears by default and can override command-line and rig values. Add `--no-dialog` to use the supplied arguments directly. A single launch presents one run; launch again for the next run.
+
+## Controls and rig files
+
+### Controls file (`--controls`)
+
+```json
+{
+  "controls": {"CONTROLLER_BUTTON_A": 0},
+  "controls_to_dismiss": ["SPACE"],
+  "labels": {"CONTROLLER_BUTTON_A": "A"}
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `controls` | Required. Each control that counts as a fixation-task response, mapped to the integer action code logged with each press of it. Other presses are not recorded. |
+| `controls_to_dismiss` | Default `["SPACE"]`. The operator's controls that dismiss the **Waiting for trigger** screen and start the run. The scanner's trigger starts it too, whichever comes first. A participant's button listed here could start the run before the scanner, so list only the operator's keys for scanner runs. |
+| `labels` | Optional. How a control is named on the waiting screen ("Press A whenever its color changes"); otherwise its name without `CONTROLLER_BUTTON_`/`CONTROLLER_AXIS_`. |
+
+Keys starting with `#` are comments. Control names are fmri-gym's ([`humans/inputs/control_names.py`](https://github.com/tomov/fmri-gym/blob/main/humans/inputs/control_names.py)): keys as `SPACE`, `5`, `EQUALS`, `KP5`; controller controls as `CONTROLLER_BUTTON_A` or `CONTROLLER_AXIS_TRIGGERRIGHT`. Case does not matter, and PsychoPy key names such as `space`, `equal` or `num_5` also work. As in fmri-gym, the experimenter's keys (Escape, Return, the modifier keys, F1–F12) cannot be bound, and stick directions are not read. A controller is opened only when a control the run reads is a controller's, so a keyboard-only file never needs one.
+
+### Rig file (`--rig`)
+
+An fmri-gym rig file, such as `configs/<team>/rigs/<rig>.json` in that repository. A command-line flag or a dialog edit wins over the rig; the rig wins over the built-in defaults. The run uses:
+
+| Rig field | Retinotopy setting |
+| --- | --- |
+| `screen.monitor` | `--display` |
+| `screen.is_fullscreen` | `--windowed` when `false`, with the window at `screen.size` |
+| `screen.has_vsync` | PsychoPy `waitBlanking` |
+| `screen.geometry.width_cm`, `distance_cm` | `--screen-width`, `--viewing-distance` for the 15° eccentricity. Without a geometry, the 30 cm and 50 cm defaults apply and a warning is printed. |
+| `inputs` | Which controllers (`current_designs_gamepad3`, `xbox_controller`) may supply the controller controls the controls file binds |
+| `triggers.sync` | `wait`: start on `sync.key` (fmri-gym default `EQUALS`) as `--trigger`, or on the operator's key; `none`: on the operator's key alone; `send` is refused |
+| `data_root` | `--output`; a relative path is taken from this folder |
+| `photodiode_patch` | A square in that corner of fmri-gym's `screen.size` canvas, scaled to the window as fmri-gym scales it: black on text screens, white and black in turn at each 15 Hz stimulus step |
+
+`start_fixation` and `end_fixation` are not added: the schedules hold their own baseline, and extra seconds would shift every step against the scanner volumes. Audio, `response_keys`, EyeLink, DBP_MEG and measurement settings play no part. The rig file and where each setting came from (`sources`) are saved in `_session.json`.
 
 ## Runs and participant task
 
@@ -156,7 +211,7 @@ Set AP/PA in the scanner acquisition protocol. The PsychoPy `-r` argument select
 
 The two bar runs share the supplied mask schedule and use their respective subject-specific pattern and dot-color columns. Subjects `0` through `100` have bundled order files. Other nonnegative subject IDs require a corresponding `sub-NNN_stimuliOrderRetinotopy.csv` file.
 
-Participants keep looking at the central dot and press a response button whenever its color changes. Dot-color IDs are `0 = white`, `1 = black`, and `2 = red`. During blank mask periods, the fixation dot and grid remain visible. All six GMPD3 buttons are logged; the program does not assign a correct button or calculate task accuracy.
+Participants keep looking at the central dot and press a response button whenever its color changes. Dot-color IDs are `0 = white`, `1 = black`, and `2 = red`. During blank mask periods, the fixation dot and grid remain visible. Every press of a control bound in the controls file's `controls` is logged (all six buttons with `controls/gmpd3.json`); the program does not assign a correct button or calculate task accuracy.
 
 ### Stimulus motion
 
@@ -193,22 +248,25 @@ python retinotopy_scanner.py --help
 | --- | --- | --- |
 | `-s`, `--subject` | `0` | Nonnegative subject ID |
 | `-r`, `--run` | `1` | Run number, `1`–`6` |
+| `--controls` | `controls/keyboard.json` | Controls file: responses, the operator's start keys, labels |
+| `--rig` | None | fmri-gym rig file; fills every setting below that is not given |
 | `--assets` | Script's `assets/` | Asset directory |
-| `--output` | Script's `data/` | Output directory; created if needed |
-| `--screen-width` | `30` | Physical full-display width in cm |
-| `--viewing-distance` | `50` | Eye-to-display distance in cm |
-| `--display` | `0` | PsychoPy display index |
-| `--windowed` | Off | Uncalibrated 1024 × 768 preview |
+| `--output` | Rig `data_root`, else script's `data/` | Output directory; created if needed |
+| `--screen-width` | Rig geometry, else `30` | Physical full-display width in cm |
+| `--viewing-distance` | Rig geometry, else `50` | Eye-to-display distance in cm |
+| `--display` | Rig monitor, else `0` | PsychoPy display index |
+| `--windowed` | Rig `is_fullscreen`, else off | Uncalibrated preview in a window of the rig's size, else 1024 × 768 |
 | `--lead-in` | `-1` | Initial baseline seconds to retain; negative preserves all |
 | `--duration` | Full schedule | Maximum duration after baseline trimming, in seconds |
-| `--no-vpixx` | VPixx enabled | Use a manual or keyboard start; alias: `--keyboard-preview` |
-| `--gamepad-index` | `-1` | SDL joystick index; `-1` selects automatically |
+| `--vpixx` | On without a rig | Start on the VPixx DIN trigger, whatever the rig says |
+| `--no-vpixx` | On with a rig | Start on a scanner keyboard pulse or the operator's key; alias: `--keyboard-preview` |
+| `--gamepad-index` | `-1` | SDL joystick index of the controller; `-1` selects automatically |
 | `--trigger-bit` | `4` | Zero-based VPixx DIN bit, `0`–`15` |
 | `--trigger-level` | `0` | Active VPixx input level: `0` low, `1` high |
 | `--skip-triggers` | `0` | Fresh scanner pulses to skip before the start pulse |
-| `--trigger` | Blank | Non-VPixx start/pulse key; blank uses manual Space |
-| `--no-dialog` | Off | Skip the configuration dialog |
-| `--validate-only` | Off | Check the selected schedule and required assets, then exit |
+| `--trigger` | Rig `triggers.sync.key`, else blank | Non-VPixx scanner pulse key; blank: none, only the operator's key starts the run |
+| `--no-dialog` | Off | Skip the configuration dialog; also skipped when `--subject`, `--run`, `--rig` and `--controls` are all given |
+| `--validate-only` | Off | Check the selected schedule, required assets, controls and rig, then exit |
 
 ## Output files
 
@@ -222,13 +280,13 @@ data/sub-001_RETBAR1_YYYYMMDDTHHMMSS_microsecondsZ_*
 | --- | --- |
 | `_session.json` | Settings, run status, planned/presented/skipped step counts, display geometry, refresh rate, and available device/timing metadata |
 | `_steps.csv` | Every planned step, stimulus IDs, target and actual onset, onset error, dot change, and presentation status |
-| `_responses.csv` | GMPD3 presses, configured keyboard trigger events, and keyboard aborts, with step and dot-change associations |
-| `_flips.csv` | Display flip timestamps and intervals; `step_index = -1` marks stimulus removal |
+| `_responses.csv` | Presses of bound response controls, configured keyboard trigger events, and keyboard aborts, with action codes and step and dot-change associations |
+| `_flips.csv` | Display flip timestamps and intervals; `step_index = -1` marks stimulus removal; `photodiode_lit` with a rig photodiode patch |
 | `_scanner.csv` | VPixx trigger and release edges, device/host timestamps, pulse numbers, and roles; written only with VPixx enabled |
 
 Step status is `presented`, `skipped` when the elapsed-time schedule has passed a step, or `not_presented` for unreached steps after interruption. `source_row` preserves the zero-based position in the original schedule after baseline trimming. Session status can be `completed`, `aborted`, or `error`. Escape and errors inside the recording block save the data available so far; failures before that block may produce no files.
 
-GMPD3 response rows use `kind = gmpd3_press`, the button label in `key`, and `timing_source = host_poll`. `time_s` is relative to the first stimulus flip. `since_dot_change_s` measures time since the latest presented dot-color change, so it is not a scored or uniquely matched reaction time. Ordinary keyboard presses and mouse clicks are not recorded as fixation-task responses.
+Response rows use `kind = response`, the fmri-gym control name in `key` (such as `CONTROLLER_BUTTON_A` or `SPACE`), and the controls file's code in `action`. Keyboard responses have `timing_source = psychopy_keyboard`; controller responses have `timing_source = host_poll`. `time_s` is relative to the first stimulus flip. `since_dot_change_s` measures time since the latest presented dot-color change, so it is not a scored or uniquely matched reaction time. Presses of unbound controls and mouse clicks are not recorded as fixation-task responses.
 
 ## Display and timing
 
@@ -236,7 +294,7 @@ The presentation loop follows elapsed time at a nominal 15 Hz and selects steps 
 
 Fullscreen geometry targets a 15° maximum eccentricity using the entered physical width and viewing distance. The stimulus diameter is clipped to the available display width and height, so the achieved eccentricity can be smaller. Inspect `actual_max_eccentricity_deg` in the session JSON. Windowed previews do not provide calibrated visual angles.
 
-PsychoPy flip times describe software display flips, not measured physical light onset. GMPD3 times are host polling times, typically quantized by the presentation loop, rather than hardware button timestamps. VPixx retains digital edges with device timestamps between polls; the logged mapping to the first flip (`time_s_estimate` and related metadata) is an estimate based on a bracketed host/device clock sample. Physical scanner, display, and response timing need separate validation on the acquisition setup.
+PsychoPy flip times describe software display flips, not measured physical light onset; a rig's photodiode patch lets a photodiode measure it. Controller times are host polling times, typically quantized by the presentation loop, rather than hardware button timestamps. VPixx retains digital edges with device timestamps between polls; the logged mapping to the first flip (`time_s_estimate` and related metadata) is an estimate based on a bracketed host/device clock sample. Physical scanner, display, and response timing need separate validation on the acquisition setup.
 
 ## Tests and troubleshooting
 
@@ -246,13 +304,14 @@ Run the existing synthetic tests with NumPy and Pillow installed:
 python -m unittest -v test_scanner
 ```
 
-The tests mock PsychoPy, GMPD3, and VPixx hardware. They cover button mapping, input edges, buffer handling, trigger skipping, keyboard starts, aborts, and output saving. They do not certify physical device or display timing.
+The tests mock PsychoPy, controllers, and VPixx hardware. They cover button mapping, controls and rig files, setting precedence, input edges, buffer handling, trigger skipping, keyboard and controller starts, the dialog-free rig start, the photodiode patch, aborts, and output saving. They do not certify physical device or display timing.
 
 | Problem | Check |
 | --- | --- |
-| PsychoPy or pygame cannot be imported | Run with the intended Python interpreter and install packages into that same environment. You can also open `retinotopy_scanner.py` in PsychoPy Coder and click Run. |
-| No GMPD3 selected, or several devices listed | Check the 932's USB joystick mode, run the button monitor, and set `--gamepad-index` explicitly. |
-| `pypixxlib` cannot load or PROPixx controller is missing | Check the VPixx installation and connection, or use `--no-vpixx` for a keyboard/manual start. |
+| PsychoPy or pygame cannot be imported | Run with the intended Python interpreter and install packages into that same environment. You can also open `retinotopy_scanner.py` in PsychoPy Coder and click Run. pygame is needed only when the controls file binds a controller. |
+| No controller selected, or several devices listed | Check the 932's USB joystick mode, run `python controller_input.py`, and set `--gamepad-index` explicitly. |
+| A controls or rig file is refused | The error names each problem. Run `--validate-only` with the same `--controls` and `--rig` to check them without hardware. |
+| `pypixxlib` cannot load or PROPixx controller is missing | Check the VPixx installation and connection, or use `--no-vpixx` for a keyboard pulse or operator start. |
 | Waiting indefinitely for a trigger | Check the DIN bit and polarity or keyboard pulse key, skipped-pulse count, and that pulses arrive after the ready screen. |
 | No stable refresh rate | Check the chosen display, VSync, and workstation display settings. |
 | Missing schedule/image or invalid dimensions | Check the subject's order file, asset path, folder spellings, and 768 × 768 image dimensions with `--validate-only`. |
@@ -260,4 +319,4 @@ The tests mock PsychoPy, GMPD3, and VPixx hardware. They cover button mapping, i
 
 ## License and provenance
 
-The experiment entry point identifies the port as **GPL-3.0-only**; see [LICENSE](LICENSE) for the license text. The source credits upstream copyright (2026) to Christophe Pallier and records upstream commit `be2ea4de40c66ff0f59f04a27b9ff54412559713`. This variant uses PsychoPy presentation, the supplied asset schedules, GMPD3 participant input, and optional VPixx scanner-trigger logging.
+The experiment entry point identifies the port as **GPL-3.0-only**; see [LICENSE](LICENSE) for the license text. The source credits upstream copyright (2026) to Christophe Pallier and records upstream commit `be2ea4de40c66ff0f59f04a27b9ff54412559713`. This variant uses PsychoPy presentation, the supplied asset schedules, keyboard or controller participant input configured as in fmri-gym, and optional VPixx scanner-trigger logging.
