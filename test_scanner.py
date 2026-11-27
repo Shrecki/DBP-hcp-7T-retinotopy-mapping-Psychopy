@@ -346,6 +346,15 @@ class RigFileTests(unittest.TestCase):
         self.assertAlmostEqual(y, 540 - 84.375)
 
 
+class InstructionTests(unittest.TestCase):
+    def test_instructions_never_outlast_the_initial_blank(self):
+        rows = np.array([[-1, 0, 0]] * 5 + [[3, 0, 0]] * 4, dtype=np.int32)
+        self.assertEqual(r.instruction_steps(rows, 0.2), 3)
+        self.assertEqual(r.instruction_steps(rows, 10), 5)  # Never over a stimulus step.
+        self.assertEqual(r.instruction_steps(rows, 0), 0)
+        self.assertEqual(r.instruction_steps(rows[5:], 5), 0)  # --lead-in 0: none.
+
+
 class X11Tests(unittest.TestCase):
     def test_thread_safe_xlib_on_linux_only(self):
         calls = []
@@ -424,13 +433,13 @@ class RuntimeTests(unittest.TestCase):
     """Use independent fake host/device clocks, never real PsychoPy or USB."""
     def simulate(self, output, preview=False, abort_wait=False, abort_run=False, batch_start=False,
                  connect_error=False, keyboard_ttl=False, controls=GMPD3_CONTROLS, space_start=None,
-                 pad_start=False, run_keys=(), arguments=None):
+                 pad_start=False, run_keys=(), arguments=None, extra=()):
         if space_start is None:
             space_start = preview  # The operator's Space, first thing on the waiting screen.
         state = SimpleNamespace(time=0., started=False, frames=0, key_started=not space_start,
                                 scanner_reads=0, closed=False, scanner_closed=False,
                                 resets=[], scans_at_start=None, sent_frames=set(),
-                                window=None, pads=[], pad_reads=0, fives=0, x11=[])
+                                window=None, pads=[], pad_reads=0, fives=0, x11=[], texts=[])
 
         class Clock:
             def __init__(self): self.zero = state.time
@@ -465,6 +474,10 @@ class RuntimeTests(unittest.TestCase):
             def __init__(self, *args, **kwargs): pass
             def draw(self): pass
             def setImage(self, *args, **kwargs): pass
+
+        class Text(Stim):
+            text = ""
+            def draw(self): state.texts.append((state.started, self.text))
 
         class Keyboard:
             def __init__(self, clock): self.clock = clock
@@ -528,7 +541,7 @@ class RuntimeTests(unittest.TestCase):
         psychopy.event = SimpleNamespace(Mouse=lambda **kwargs: SimpleNamespace(getPressed=lambda: [False]*3))
         psychopy.gui = SimpleNamespace()
         psychopy.monitors = SimpleNamespace(Monitor=lambda *args, **kwargs: None)
-        psychopy.visual = SimpleNamespace(Window=Window, TextStim=Stim, ImageStim=Stim, Circle=Stim, Rect=Stim)
+        psychopy.visual = SimpleNamespace(Window=Window, TextStim=Text, ImageStim=Stim, Circle=Stim, Rect=Stim)
         hardware = ModuleType("psychopy.hardware")
         hardware.keyboard = SimpleNamespace(Keyboard=Keyboard)
         class Pad:
@@ -556,6 +569,7 @@ class RuntimeTests(unittest.TestCase):
                 arguments.append("--keyboard-preview")
             if keyboard_ttl:
                 arguments += ["--no-vpixx", "--trigger", "5"]
+            arguments += list(extra)
         modules = {"psychopy": psychopy, "psychopy.hardware": hardware, "scanner_input": scanner_module,
                    "controller_input": SimpleNamespace(Controller=Pad)}
         # Record what was open when Xlib was made thread-safe: nothing may be yet.
@@ -662,6 +676,26 @@ class RuntimeTests(unittest.TestCase):
                          [("SPACE", "0", "psychopy_keyboard")])
         self.assertAlmostEqual(float(responses[0]["time_s"]), 3/60)  # Polled at the fourth flip.
         self.assertEqual(responses[0]["step_index"], "0")
+
+    def test_waiting_screen_then_instructions_over_the_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.simulate(Path(tmp), preview=True, controls=KEYBOARD_CONTROLS,
+                                   extra=("--instructions-duration", "0.2"))
+        meta = result["meta"]
+        waiting = [text for started, text in result["state"].texts if not started]
+        self.assertEqual(waiting[-1], "Waiting for trigger")
+        self.assertFalse(any("Escape exits and saves" in t or "Skip" in t for t in waiting))
+        self.assertEqual(meta["instructions_text"], "RETBAR1 | 0.6 seconds\n\nKeep looking at the "
+                         "central dot.\nPress Space whenever its color changes.")
+        running = [text for started, text in result["state"].texts if started]
+        # Three 15-Hz steps of four 60-Hz flips each, from the trigger; then the fixation.
+        self.assertEqual(running, [meta["instructions_text"]] * 12)
+        self.assertEqual((meta["instructions_steps"], meta["instructions_duration_s"]), (3, 0.2))
+        self.assertAlmostEqual(meta["actual_duration_s"], .6)  # The schedule is not delayed.
+        steps = result["steps"]
+        self.assertEqual([s["dot_visible"] for s in steps], ["False"] * 3 + ["True"] * 6)
+        # The dot turned black at step 2, under the instructions: no change the participant saw.
+        self.assertEqual([s["dot_changed"] for s in steps], ["False"] * 9)
 
     def test_controller_start_control_starts_the_run(self):
         with tempfile.TemporaryDirectory() as tmp:

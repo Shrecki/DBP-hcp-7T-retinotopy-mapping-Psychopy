@@ -76,6 +76,14 @@ def load_orders(assets, subject, run, lead_in=-1, duration=None):
     return rows, dropped
 
 
+def instruction_steps(rows, seconds):
+    """How many steps, from the trigger, the instructions replace the fixation: ``seconds`` on
+    the 15-Hz grid, never past the initial blank period, so no stimulus step is hidden and
+    the schedule keeps its timing against the scanner."""
+    blank = next((i for i, m in enumerate(rows[:, 0]) if m >= 0), len(rows))
+    return min(blank, max(0, int(math.floor(seconds*RATE + .5))))
+
+
 def geometry(width_px, height_px, width_cm, distance_cm, eccentricity=15):
     """Flat-screen visual angle: radius = distance * tan(eccentricity)."""
     desired = 2 * distance_cm * math.tan(math.radians(eccentricity)) * width_px / width_cm
@@ -154,6 +162,9 @@ def parse_args(argv=None):
                    help="Uncalibrated window preview (default: rig is_fullscreen, else off)")
     p.add_argument("--lead-in", type=float, default=-1, help="Negative keeps full baseline; preview: 2")
     p.add_argument("--duration", type=float, help="Preview duration, seconds (default: entire schedule)")
+    p.add_argument("--instructions-duration", type=float, default=5.0,
+                   help="Seconds of instructions after the trigger, shown in place of the "
+                        "fixation at the start of the initial baseline (0: none; default 5)")
     start = p.add_mutually_exclusive_group()
     start.add_argument("--vpixx", dest="scanner", action="store_true", default=None,
                        help="Start on the VPixx DIN trigger (the default without --rig)")
@@ -214,6 +225,8 @@ def validate_args(a):
         raise ValueError("lead_in must be finite.")
     if a.duration is not None and (not math.isfinite(a.duration) or a.duration <= 0):
         raise ValueError("duration must be finite and greater than zero.")
+    if not math.isfinite(a.instructions_duration) or a.instructions_duration < 0:
+        raise ValueError("instructions_duration must be finite and zero or more.")
     if a.subject < 0 or a.display < 0:
         raise ValueError("Subject and display must be nonnegative.")
     if a.skip_triggers < 0:
@@ -305,6 +318,7 @@ def run_experiment(a):
                 "Display index": a.display, "Windowed preview": a.windowed,
                 "Lead-in seconds (-1 = full)": a.lead_in,
                 "Preview duration (blank = full)": "" if a.duration is None else str(a.duration),
+                "Instructions seconds (over the baseline)": a.instructions_duration,
                 "Use VPixx for scanner trigger": a.scanner,
                 "Scanner DIN bit (zero based)": a.trigger_bit,
                 "Scanner active level (0=low, 1=high)": a.trigger_level,
@@ -324,6 +338,7 @@ def run_experiment(a):
         a.windowed = bool(info["Windowed preview"])
         a.lead_in = float(info["Lead-in seconds (-1 = full)"])
         a.duration = float(info["Preview duration (blank = full)"]) if str(info["Preview duration (blank = full)"]).strip() else None
+        a.instructions_duration = float(info["Instructions seconds (over the baseline)"])
         a.scanner = bool(info["Use VPixx for scanner trigger"])
         a.trigger_bit = int(info["Scanner DIN bit (zero based)"])
         a.trigger_level = int(info["Scanner active level (0=low, 1=high)"])
@@ -344,6 +359,13 @@ def run_experiment(a):
               "visual angle is uncalibrated. Give the rig a screen geometry or pass "
               "--screen-width and --viewing-distance.", file=sys.stderr)
     rows, dropped = load_orders(a.assets, a.subject, a.run, a.lead_in, a.duration)
+    overlay = instruction_steps(rows, a.instructions_duration)
+    if overlay / RATE < a.instructions_duration:
+        print(f"Instructions shortened to {overlay/RATE:.2f} s, where the initial fixation "
+              "baseline ends.", file=sys.stderr)
+    instructions = (f"{RUNS[a.run-1]} | {len(rows)/RATE:.1f} seconds\n\n"
+                    f"Keep looking at the central dot.\nPress {controls.describe(controls.actions)} "
+                    "whenever its color changes.")
     a.output.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
     stem = a.output / f"sub-{a.subject:03d}_{RUNS[a.run-1]}_{stamp}"
@@ -352,7 +374,8 @@ def run_experiment(a):
                 run_label=RUNS[a.run-1], stimulus_rate_hz=RATE, dropped_lead_in_steps=dropped,
                 planned_steps=len(rows), planned_duration_s=len(rows)/RATE, status="initializing",
                 geometry_calibrated=not a.windowed, utc_started=stamp,
-                xlib_threads_initialized=xlib_threads,
+                xlib_threads_initialized=xlib_threads, instructions_text=instructions,
+                instructions_steps=overlay, instructions_duration_s=overlay/RATE,
                 controls_file=controls.record(), rig_file=rig.record() if rig is not None else None)
     steps, responses, flips = [], [], []
     win = scanner = pad = patch = None
@@ -464,15 +487,15 @@ def run_experiment(a):
             meta["scanner_armed_device_time_s"] = scanner.armed_time
         # The run starts on whichever comes first: the scanner (TTL or trigger key) or the
         # operator pressing a controls_to_dismiss control.
+        # The screen says only that; what the operator needs goes to the console.
         scanner_wait = (f"scanner TTL on DIN bit {a.trigger_bit}, active {a.trigger_level}" if a.scanner
                         else f"scanner key {a.trigger}" if keyboard_trigger else "")
-        operator = f"press {controls.describe(controls.dismiss)} to start"
-        wait_message = (f"Waiting for trigger: {scanner_wait}\nSkip {a.skip_triggers} pulses; start on pulse "
-                        f"{a.skip_triggers+1}\nor {operator}" if scanner_wait
-                        else f"Waiting for trigger: {operator}")
-        status(f"{RUNS[a.run-1]} | {len(rows)/RATE:.1f} seconds\n{calibration}\n\n"
-               f"Keep looking at the central dot.\nPress {controls.describe(controls.actions)} "
-               f"whenever its color changes.\n\n{wait_message}\nEscape exits and saves data.")
+        skip = f" (skip {a.skip_triggers}, start on pulse {a.skip_triggers+1})" if scanner_wait else ""
+        print(f">>> READY {RUNS[a.run-1]} | {len(rows)/RATE:.1f} s | {calibration}\n"
+              f"    Starts on {scanner_wait + skip + ', or ' if scanner_wait else ''}the operator's "
+              f"{controls.describe(controls.dismiss)}; then {overlay/RATE:g} s of instructions.\n"
+              "    Escape exits and saves data.", file=sys.stderr)
+        status("Waiting for trigger")
         kb.clearEvents()
         clock.reset()
         while start_trigger is None and start_press is None:
@@ -517,6 +540,7 @@ def run_experiment(a):
         previous_dot = None
         last_flip = None
         patch_lit = False
+        text.text = instructions
         meta["status"] = "running"
         while True:
             if first_flip is None:
@@ -535,10 +559,13 @@ def run_experiment(a):
                         stim.setImage(compose(patterns[pattern_id], masks[mask_id], rgba), log=False)
                     dot.fillColor = COLORS[dot_id]
                     patch_lit = not patch_lit  # Each stimulus step is an edge for the photodiode.
-                if mask_id >= 0:
-                    stim.draw()
-                dot.draw()
-                grid.draw()  # Matches upstream's grid-over-dot draw order.
+                if index < overlay:
+                    text.draw()  # In place of the fixation, within the blank baseline.
+                else:
+                    if mask_id >= 0:
+                        stim.draw()
+                    dot.draw()
+                    grid.draw()  # Matches upstream's grid-over-dot draw order.
             draw_patch(patch_lit)
             absolute = win.flip()
             if absolute is None:
@@ -552,13 +579,16 @@ def run_experiment(a):
                           "photodiode_lit": "" if patch is None else patch_lit})
             last_flip = absolute
             if changed and not ending:
-                dot_changed = previous_dot is not None and dot_id != previous_dot
+                # A dot hidden by the instructions changes nothing the participant saw.
+                dot_visible = index >= overlay
+                dot_changed = dot_visible and previous_dot is not None and dot_id != previous_dot
                 steps.append({"step_index": index, "source_row": index+dropped,
                               "target_onset_s": index/RATE, "actual_onset_s": elapsed,
                               "onset_error_s": elapsed-index/RATE, "mask_id": mask_id,
                               "pattern_id": pattern_id, "dot_color_id": dot_id,
-                              "dot_changed": dot_changed, "status": "presented"})
-                previous_dot = dot_id
+                              "dot_visible": dot_visible, "dot_changed": dot_changed,
+                              "status": "presented"})
+                previous_dot = dot_id if dot_visible else None
                 current = index
             abort = False
             for key in kb.getKeys(waitRelease=False, clear=True):
@@ -634,7 +664,8 @@ def run_experiment(a):
             if i not in shown:
                 steps.append({"step_index": i, "source_row": i+dropped, "target_onset_s": i/RATE,
                               "actual_onset_s": "", "onset_error_s": "", "mask_id": int(mask_id),
-                              "pattern_id": int(pattern_id), "dot_color_id": int(dot_id), "dot_changed": "",
+                              "pattern_id": int(pattern_id), "dot_color_id": int(dot_id),
+                              "dot_visible": "", "dot_changed": "",
                               "status": "skipped" if i < last_shown or meta["status"] == "completed" else "not_presented"})
         steps.sort(key=lambda s: s["step_index"])
         # Associate responses by event timestamp, not by the time they were polled.
@@ -651,7 +682,8 @@ def run_experiment(a):
         meta["skipped_steps"] = sum(s["status"] == "skipped" for s in steps)
         meta["presented_steps"] = len(visible_steps)
         save_csv(str(stem)+"_steps.csv", ["step_index", "source_row", "target_onset_s", "actual_onset_s",
-                 "onset_error_s", "mask_id", "pattern_id", "dot_color_id", "dot_changed", "status"], steps)
+                 "onset_error_s", "mask_id", "pattern_id", "dot_color_id", "dot_visible", "dot_changed",
+                 "status"], steps)
         responses.sort(key=lambda response: response["time_s"])
         save_csv(str(stem)+"_responses.csv", ["time_s", "kind", "key", "action", "step_index",
                  "since_dot_change_s", "timing_source"], responses)

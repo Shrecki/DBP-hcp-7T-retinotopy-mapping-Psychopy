@@ -2,7 +2,7 @@
 
 A PsychoPy experiment for presenting retinotopic mapping stimuli during fMRI. It combines precomputed bar, wedge, and ring masks with changing image patterns, displays a central fixation task, and records participant responses from the keyboard or a game controller (a Current Designs GMPD3 or an Xbox-layout pad).
 
-Each run waits on a **Waiting for trigger** screen and starts on whichever comes first: the scanner (a VPixx PROPixx controller digital input or a scanner keyboard pulse) or the operator's start key. Which controls count as responses, which are the operator's start keys, and how they are named on screen come from a **controls file** (`--controls`); the display, screen geometry, controllers, trigger key and output folder can come from an [fmri-gym](https://github.com/tomov/fmri-gym) **rig file** (`--rig`). A controller is opened only when the controls file binds one. Schedule validation and synthetic tests can run without connected hardware.
+Each run waits on a **Waiting for trigger** screen and starts on whichever comes first: the scanner (a VPixx PROPixx controller digital input or a scanner keyboard pulse) or the operator's start key. The participant then sees the run's instructions for the first seconds of the initial fixation baseline, so the stimulus schedule keeps its timing against the scanner. Which controls count as responses, which are the operator's start keys, and how they are named on screen come from a **controls file** (`--controls`); the display, screen geometry, controllers, trigger key and output folder can come from an [fmri-gym](https://github.com/tomov/fmri-gym) **rig file** (`--rig`). A controller is opened only when the controls file binds one. Schedule validation and synthetic tests can run without connected hardware.
 
 ## Project contents
 
@@ -151,7 +151,7 @@ This skips four key pulses and starts on the fifth. Subsequent `5` pulses are re
 python retinotopy_scanner.py --subject 1 --run 3 --rig ../fmri-gym/configs/BC/rigs/3T_MIT_GMPD3.json --controls controls/gmpd3.json
 ```
 
-With `--subject`, `--run`, `--rig` and `--controls` all given, no settings dialog opens: the experiment window loads the stimuli, measures the refresh rate, and stops at the **Waiting for trigger** screen. Here the rig puts it fullscreen on display 1, calibrates the visual angle from the rig's 44.5 cm screen width at 122 cm, and starts on the scanner's `5` key or the operator's Space, whichever comes first. A rig starts the run on its own scanner key, so VPixx is off unless `--vpixx` is given.
+With `--subject`, `--run`, `--rig` and `--controls` all given, no settings dialog opens: the experiment window loads the stimuli, measures the refresh rate, and stops at a screen reading only **Waiting for trigger**; the run, its calibration, what starts it and the Escape key are printed to the console for the operator. Here the rig puts it fullscreen on display 1, calibrates the visual angle from the rig's 44.5 cm screen width at 122 cm, and starts on the scanner's `5` key or the operator's Space, whichever comes first. A rig starts the run on its own scanner key, so VPixx is off unless `--vpixx` is given.
 
 The settings dialog otherwise appears by default and can override command-line and rig values. Add `--no-dialog` to use the supplied arguments directly. A single launch presents one run; launch again for the next run.
 
@@ -209,9 +209,11 @@ The table pairs the phase-encoding direction to select **on the scanner** with t
 
 Set AP/PA in the scanner acquisition protocol. The PsychoPy `-r` argument selects the stimulus schedule and does not configure scanner phase encoding. The initial fixation baseline is 16 seconds for the bar runs and 22 seconds for the wedge and ring runs; these periods are included in the five-minute duration.
 
+Once the trigger arrives, the run's clock starts and the instructions (for example "RETBAR1 | 300.0 seconds / Keep looking at the central dot. / Press Space whenever its color changes.", the response named by the controls file's labels) replace the fixation dot and grid for the first `--instructions-duration` seconds (default 5) of that baseline. They never extend past the baseline: with a shorter one left by `--lead-in`, they are shortened to fit, and `--instructions-duration 0` shows none. No stimulus step moves, so the run still lasts exactly as planned.
+
 The two bar runs share the supplied mask schedule and use their respective subject-specific pattern and dot-color columns. Subjects `0` through `100` have bundled order files. Other nonnegative subject IDs require a corresponding `sub-NNN_stimuliOrderRetinotopy.csv` file.
 
-Participants keep looking at the central dot and press a response button whenever its color changes. Dot-color IDs are `0 = white`, `1 = black`, and `2 = red`. During blank mask periods, the fixation dot and grid remain visible. Every press of a control bound in the controls file's `controls` is logged (all six buttons with `controls/gmpd3.json`); the program does not assign a correct button or calculate task accuracy.
+Participants keep looking at the central dot and press a response button whenever its color changes. Dot-color IDs are `0 = white`, `1 = black`, and `2 = red`. During blank mask periods, the fixation dot and grid remain visible, except under the instructions. A dot-color change hidden by the instructions is not counted as a change. Every press of a control bound in the controls file's `controls` is logged (all six buttons with `controls/gmpd3.json`); the program does not assign a correct button or calculate task accuracy.
 
 ### Stimulus motion
 
@@ -258,6 +260,7 @@ python retinotopy_scanner.py --help
 | `--windowed` | Rig `is_fullscreen`, else off | Uncalibrated preview in a window of the rig's size, else 1024 × 768 |
 | `--lead-in` | `-1` | Initial baseline seconds to retain; negative preserves all |
 | `--duration` | Full schedule | Maximum duration after baseline trimming, in seconds |
+| `--instructions-duration` | `5` | Seconds of instructions after the trigger, in place of the fixation at the start of the initial baseline; `0` for none |
 | `--vpixx` | On without a rig | Start on the VPixx DIN trigger, whatever the rig says |
 | `--no-vpixx` | On with a rig | Start on a scanner keyboard pulse or the operator's key; alias: `--keyboard-preview` |
 | `--gamepad-index` | `-1` | SDL joystick index of the controller; `-1` selects automatically |
@@ -279,7 +282,7 @@ data/sub-001_RETBAR1_YYYYMMDDTHHMMSS_microsecondsZ_*
 | Suffix | Contents |
 | --- | --- |
 | `_session.json` | Settings, run status, planned/presented/skipped step counts, display geometry, refresh rate, and available device/timing metadata |
-| `_steps.csv` | Every planned step, stimulus IDs, target and actual onset, onset error, dot change, and presentation status |
+| `_steps.csv` | Every planned step, stimulus IDs, target and actual onset, onset error, whether the dot was visible (not under the instructions), dot change, and presentation status |
 | `_responses.csv` | Presses of bound response controls, configured keyboard trigger events, and keyboard aborts, with action codes and step and dot-change associations |
 | `_flips.csv` | Display flip timestamps and intervals; `step_index = -1` marks stimulus removal; `photodiode_lit` with a rig photodiode patch |
 | `_scanner.csv` | VPixx trigger and release edges, device/host timestamps, pulse numbers, and roles; written only with VPixx enabled |
