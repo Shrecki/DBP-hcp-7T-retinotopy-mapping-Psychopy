@@ -265,7 +265,29 @@ def save_csv(path, fields, rows):
         writer.writerows(rows)
 
 
+def init_x11_threads():
+    """On Linux, put Xlib in thread-safe mode before anything opens an X connection.
+
+    Psychtoolbox's keyboard (PsychHID, behind psychopy.hardware.keyboard) needs it and
+    refuses to start if something used Xlib first without it: pygame's display (opened for a
+    controller), the PsychoPy window, or a dialog toolkit that does not call it itself.
+
+    :return: whether Xlib was put in thread-safe mode.
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    import ctypes
+    import ctypes.util
+    try:
+        xlib = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+    except OSError:
+        return False  # No Xlib (Wayland only or headless): nothing to make thread-safe.
+    return bool(xlib.XInitThreads())
+
+
 def run_experiment(a):
+    # Must come before PsychoPy, pygame or any dialog touches the display.
+    xlib_threads = init_x11_threads()
     try:
         import psychopy
         from psychopy import core, event, gui, monitors, visual
@@ -330,6 +352,7 @@ def run_experiment(a):
                 run_label=RUNS[a.run-1], stimulus_rate_hz=RATE, dropped_lead_in_steps=dropped,
                 planned_steps=len(rows), planned_duration_s=len(rows)/RATE, status="initializing",
                 geometry_calibrated=not a.windowed, utc_started=stamp,
+                xlib_threads_initialized=xlib_threads,
                 controls_file=controls.record(), rig_file=rig.record() if rig is not None else None)
     steps, responses, flips = [], [], []
     win = scanner = pad = patch = None

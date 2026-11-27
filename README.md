@@ -310,6 +310,7 @@ The tests mock PsychoPy, controllers, and VPixx hardware. They cover button mapp
 | --- | --- |
 | PsychoPy or pygame cannot be imported | Run with the intended Python interpreter and install packages into that same environment. You can also open `retinotopy_scanner.py` in PsychoPy Coder and click Run. pygame is needed only when the controls file binds a controller. |
 | No controller selected, or several devices listed | Check the 932's USB joystick mode, run `python controller_input.py`, and set `--gamepad-index` explicitly. |
+| Linux: "libX11 library was not initialized for thread-safe mode" | Psychtoolbox's keyboard needs `XInitThreads()` before anything uses X11. The experiment calls it first thing (`xlib_threads_initialized` in `_session.json`); if the message persists, something imported before `retinotopy_scanner.py` ran already opened the display. Do not downgrade PsychoPy for it. |
 | A controls or rig file is refused | The error names each problem. Run `--validate-only` with the same `--controls` and `--rig` to check them without hardware. |
 | `pypixxlib` cannot load or PROPixx controller is missing | Check the VPixx installation and connection, or use `--no-vpixx` for a keyboard pulse or operator start. |
 | Waiting indefinitely for a trigger | Check the DIN bit and polarity or keyboard pulse key, skipped-pulse count, and that pulses arrive after the ready screen. |

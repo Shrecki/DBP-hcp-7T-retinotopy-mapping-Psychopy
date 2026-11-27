@@ -346,6 +346,20 @@ class RigFileTests(unittest.TestCase):
         self.assertAlmostEqual(y, 540 - 84.375)
 
 
+class X11Tests(unittest.TestCase):
+    def test_thread_safe_xlib_on_linux_only(self):
+        calls = []
+        xlib = SimpleNamespace(XInitThreads=lambda: calls.append(1) or 1)
+        with patch.object(r.sys, "platform", "linux"), patch("ctypes.CDLL", return_value=xlib):
+            self.assertTrue(r.init_x11_threads())
+        self.assertEqual(calls, [1])
+        with patch.object(r.sys, "platform", "linux"), patch("ctypes.CDLL", side_effect=OSError):
+            self.assertFalse(r.init_x11_threads())  # No Xlib installed.
+        with patch.object(r.sys, "platform", "darwin"), patch("ctypes.CDLL") as cdll:
+            self.assertFalse(r.init_x11_threads())
+        cdll.assert_not_called()
+
+
 class SettingsTests(unittest.TestCase):
     def resolve(self, argv, rig=FMRI_RIG):
         with tempfile.TemporaryDirectory() as tmp:
@@ -416,7 +430,7 @@ class RuntimeTests(unittest.TestCase):
         state = SimpleNamespace(time=0., started=False, frames=0, key_started=not space_start,
                                 scanner_reads=0, closed=False, scanner_closed=False,
                                 resets=[], scans_at_start=None, sent_frames=set(),
-                                window=None, pads=[], pad_reads=0, fives=0)
+                                window=None, pads=[], pad_reads=0, fives=0, x11=[])
 
         class Clock:
             def __init__(self): self.zero = state.time
@@ -544,7 +558,10 @@ class RuntimeTests(unittest.TestCase):
                 arguments += ["--no-vpixx", "--trigger", "5"]
         modules = {"psychopy": psychopy, "psychopy.hardware": hardware, "scanner_input": scanner_module,
                    "controller_input": SimpleNamespace(Controller=Pad)}
+        # Record what was open when Xlib was made thread-safe: nothing may be yet.
+        x11 = lambda: state.x11.append((state.window, list(state.pads))) or True
         with patch.dict("sys.modules", modules), patch.object(r, "perf_counter", side_effect=lambda: state.time), \
+                patch.object(r, "init_x11_threads", side_effect=x11), \
                 patch.object(r, "load_orders", return_value=(rows, 0)), \
                 patch.object(r, "preload", return_value=({}, {}, Image.new("RGBA", (768, 768)))):
             r.run_experiment(r.parse_args(arguments))
@@ -702,6 +719,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(meta["controls_file"]["controls_to_dismiss"], ["SPACE"])
         self.assertEqual(meta["start_source"], "trigger_key")
         self.assertEqual(result["state"].pads, [(ci.GMPD3,)])
+        # Xlib thread-safe once, before the window or the controller's display opened.
+        self.assertEqual(result["state"].x11, [(None, [])])
+        self.assertTrue(meta["xlib_threads_initialized"])
         self.assertEqual(meta["photodiode_patch"]["window_side_px"], 100 * 1080 / 600)
         self.assertEqual(meta["start_control"], "5")
         lit = [f["photodiode_lit"] for f in result["flips"]]
