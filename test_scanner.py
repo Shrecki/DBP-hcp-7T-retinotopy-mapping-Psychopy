@@ -277,6 +277,7 @@ class ControlsFileTests(unittest.TestCase):
         self.assertEqual(controls.dismiss, ("SPACE",))
         self.assertEqual(cf.key_control("num_1"), "KP1")
         self.assertIsNone(cf.key_control("lcommand"))
+        self.assertEqual(cf.key_control(["space", 1.5]), "SPACE")   # PsychoPy without Psychtoolbox
 
     def test_shipped_controls_files_load(self):
         self.assertEqual(cf.load_controls(KEYBOARD_CONTROLS).actions, {"SPACE": 0})
