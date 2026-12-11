@@ -97,9 +97,14 @@ def control_name(name) -> str:
     return canonical
 
 
-def key_control(psychopy_key: str) -> str | None:
+def key_control(psychopy_key) -> str | None:
     """The control a key PsychoPy reports is (``equal``: ``EQUALS``); ``None`` for a key
-    fmri-gym does not name (Caps Lock, Command...)."""
+    fmri-gym does not name (Caps Lock, Command...).
+
+    Without Psychtoolbox (its PsychHID does not load on macOS), PsychoPy's keyboard reads
+    pyglet's events and names a key ``[name, time]``: the name is its first item."""
+    if isinstance(psychopy_key, (list, tuple)):
+        psychopy_key = psychopy_key[0] if psychopy_key else ""
     name = _PSYCHOPY_KEYS.get(psychopy_key, str(psychopy_key).upper())
     return name if name in KEYBOARD_KEYS else None
 
