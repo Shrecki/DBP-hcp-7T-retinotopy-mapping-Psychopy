@@ -187,7 +187,7 @@ An fmri-gym rig file, such as `configs/<team>/rigs/<rig>.json` in that repositor
 | `screen.geometry.width_cm`, `distance_cm` | `--screen-width`, `--viewing-distance` for the 15° eccentricity. Without a geometry, the 30 cm and 50 cm defaults apply and a warning is printed. |
 | `inputs` | Which controllers (`current_designs_gamepad3`, `xbox_controller`) may supply the controller controls the controls file binds |
 | `triggers.sync` | `wait`: start on `sync.key` (fmri-gym default `EQUALS`) as `--trigger`, or on the operator's key; `none`: on the operator's key alone; `send` is refused |
-| `data_root` | `--output`; a relative path is taken from this folder |
+| `data_root` | The data root, in which the run writes `sub-XX/ses-NNN/beh/` (see [Output files](#output-files)); a relative path is taken from this folder |
 | `photodiode_patch` | A square in that corner of fmri-gym's `screen.size` canvas, scaled to the window as fmri-gym scales it: black on text screens, white and black in turn at each 15 Hz stimulus step |
 
 `start_fixation` and `end_fixation` are not added: the schedules hold their own baseline, and extra seconds would shift every step against the scanner volumes. Audio, `response_keys`, EyeLink, DBP_MEG and measurement settings play no part. The rig file and where each setting came from (`sources`) are saved in `_session.json`.
@@ -211,7 +211,7 @@ Set AP/PA in the scanner acquisition protocol. The PsychoPy `-r` argument select
 
 Once the trigger arrives, the run's clock starts and the instructions (for example "RETBAR1 | 300.0 seconds / Keep looking at the central dot. / Press Space whenever its color changes.", the response named by the controls file's labels) replace the fixation dot and grid for the first `--instructions-duration` seconds (default 5) of that baseline. They never extend past the baseline: with a shorter one left by `--lead-in`, they are shortened to fit, and `--instructions-duration 0` shows none. No stimulus step moves, so the run still lasts exactly as planned.
 
-The two bar runs share the supplied mask schedule and use their respective subject-specific pattern and dot-color columns. Subjects `0` through `100` have bundled order files. Other nonnegative subject IDs require a corresponding `sub-NNN_stimuliOrderRetinotopy.csv` file.
+The two bar runs share the supplied mask schedule and use their respective subject-specific pattern and dot-color columns. Orders `0` through `100` have bundled files. A participant plays the order of the number in their name (`sub-BC03`: order 3; a name without a number: order 0), or the one given with `--order`. Another order requires a corresponding `sub-NNN_stimuliOrderRetinotopy.csv` file.
 
 Participants keep looking at the central dot and press a response button whenever its color changes. Dot-color IDs are `0 = white`, `1 = black`, and `2 = red`. During blank mask periods, the fixation dot and grid remain visible, except under the instructions. A dot-color change hidden by the instructions is not counted as a change. Every press of a control bound in the controls file's `controls` is logged (all six buttons with `controls/gmpd3.json`); the program does not assign a correct button or calculate task accuracy.
 
@@ -248,12 +248,14 @@ python retinotopy_scanner.py --help
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `-s`, `--subject` | `0` | Nonnegative subject ID |
+| `-s`, `--subject` | `0` | Participant: `sub-BC03`, `BC03`, or a number (`3` is `sub-003`) |
+| `--session` | None | Session: `ses-001`, `001` or `1`. Without it, the output has no `ses-` folder |
+| `--order` | The number in the participant's name, else `0` | Which stimulus order file to play, `assets/StimuliOrder/sub-NNN_...csv` |
 | `-r`, `--run` | `1` | Run number, `1`–`6` |
 | `--controls` | `controls/keyboard.json` | Controls file: responses, the operator's start keys, labels |
 | `--rig` | None | fmri-gym rig file; fills every setting below that is not given |
 | `--assets` | Script's `assets/` | Asset directory |
-| `--output` | Rig `data_root`, else script's `data/` | Output directory; created if needed |
+| `--output` | `sub-XX/ses-NNN/beh/` in the rig's `data_root`, else in the script's `data/` | Folder for the run's files, used as it is; created if needed |
 | `--screen-width` | Rig geometry, else `30` | Physical full-display width in cm |
 | `--viewing-distance` | Rig geometry, else `50` | Eye-to-display distance in cm |
 | `--display` | Rig monitor, else `0` | PsychoPy display index |
@@ -273,11 +275,13 @@ python retinotopy_scanner.py --help
 
 ## Output files
 
-Outputs use a shared stem containing the zero-padded subject ID, run label, and UTC timestamp:
+A run writes into the BIDS tree the other DBP tasks use (fmri-gym, DBP_CogTasks_fMRI), under the rig's `data_root`, or under `data/` without a rig. Its files share a stem made of the participant, the session, the run label as the task, and the UTC timestamp:
 
 ```text
-data/sub-001_RETBAR1_YYYYMMDDTHHMMSS_microsecondsZ_*
+<data_root>/sub-BC03/ses-001/beh/sub-BC03_ses-001_task-RETBAR1_YYYYMMDDTHHMMSS_microsecondsZ_*
 ```
+
+Without `--session` there is no `ses-` folder and no `ses-` in the names (`<data_root>/sub-003/beh/sub-003_task-RETBAR1_...`). `--output <folder>` writes the same file names straight into that folder.
 
 | Suffix | Contents |
 | --- | --- |

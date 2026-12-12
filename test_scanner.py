@@ -430,6 +430,37 @@ class SettingsTests(unittest.TestCase):
             r.controller_kinds(a, rig, controls)
 
 
+class OutputNameTests(unittest.TestCase):
+    def test_participant_session_and_order(self):
+        self.assertEqual(r.bids_names("3"), ("sub-003", None, 3))
+        self.assertEqual(r.bids_names("sub-BC03", "1"), ("sub-BC03", "ses-001", 3))
+        self.assertEqual(r.bids_names("BC03", "ses-012"), ("sub-BC03", "ses-012", 3))
+        self.assertEqual(r.bids_names("sub-test", " "), ("sub-test", None, 0))
+        self.assertEqual(r.bids_names("sub-BC101", "pilot", order=7), ("sub-BC101", "ses-pilot", 7))
+        for subject, session in (("sub-", None), ("BC 03", None), ("3", "ses_1")):
+            with self.subTest(subject=subject, session=session), self.assertRaises(ValueError):
+                r.bids_names(subject, session)
+        with self.assertRaises(ValueError):
+            r.bids_names("3", order=-1)
+
+    def stem(self, argv):
+        a = r.parse_args(argv)
+        r.apply_rig(a)
+        r.validate_args(a)
+        return r.output_stem(a)
+
+    def test_bids_tree_in_the_data_root_and_output_as_it_is(self):
+        self.assertEqual(self.stem(["-s", "sub-BC03", "--session", "1", "-r", "3"]),
+                         r.ROOT / "data" / "sub-BC03" / "ses-001" / "beh" / "sub-BC03_ses-001_task-RETCCW")
+        self.assertEqual(self.stem(["-s", "7"]), r.ROOT / "data" / "sub-007" / "beh" / "sub-007_task-RETBAR1")
+        self.assertEqual(self.stem(["-s", "7", "--session", "2", "--output", "/x/y"]),
+                         Path("/x/y") / "sub-007_ses-002_task-RETBAR1")
+
+    def test_missing_stimulus_order_is_named(self):
+        with self.assertRaisesRegex(ValueError, "--order"):
+            r.load_orders(r.ROOT / "assets", 101, 1)
+
+
 class RuntimeTests(unittest.TestCase):
     """Use independent fake host/device clocks, never real PsychoPy or USB."""
     def simulate(self, output, preview=False, abort_wait=False, abort_run=False, batch_start=False,
@@ -580,9 +611,10 @@ class RuntimeTests(unittest.TestCase):
                 patch.object(r, "load_orders", return_value=(rows, 0)), \
                 patch.object(r, "preload", return_value=({}, {}, Image.new("RGBA", (768, 768)))):
             r.run_experiment(r.parse_args(arguments))
-        result = {"meta": json.loads(next(output.glob("*_session.json")).read_text()), "state": state}
+        session = next(output.rglob("*_session.json"))
+        result = {"meta": json.loads(session.read_text()), "state": state, "session_file": session}
         for label in ("steps", "responses", "flips", "scanner"):
-            paths = list(output.glob(f"*_{label}.csv"))
+            paths = list(output.rglob(f"*_{label}.csv"))
             if paths:
                 with paths[0].open() as stream:
                     result[label] = list(csv.DictReader(stream))
@@ -739,8 +771,8 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "rig-data"
             rig = write_json(tmp, "rig.json", {**FMRI_RIG, "data_root": str(out)})
-            arguments = ["-s", "3", "-r", "2", "--rig", str(rig), "--controls", str(GMPD3_CONTROLS),
-                         "--duration", "0.6", "--skip-triggers", "2"]
+            arguments = ["-s", "sub-BC03", "--session", "1", "-r", "2", "--rig", str(rig),
+                         "--controls", str(GMPD3_CONTROLS), "--duration", "0.6", "--skip-triggers", "2"]
             # psychopy.gui has no DlgFromDict here: a dialog would fail the run.
             result = self.simulate(out, keyboard_ttl=True, arguments=arguments)
         window = result["state"].window
@@ -748,7 +780,12 @@ class RuntimeTests(unittest.TestCase):
                          ((800, 600), 1, False, True))
         meta = result["meta"]
         self.assertEqual(meta["status"], "completed")
-        self.assertEqual((meta["subject"], meta["run"], meta["scanner"], meta["trigger"]), (3, 2, False, "5"))
+        self.assertEqual((meta["run"], meta["scanner"], meta["trigger"]), (2, False, "5"))
+        # In the rig's data root, the BIDS tree of the other tasks; sub-BC03 plays order 3.
+        self.assertEqual((meta["subject_label"], meta["session_label"], meta["order"]),
+                         ("sub-BC03", "ses-001", 3))
+        self.assertEqual(result["session_file"].parent, out / "sub-BC03" / "ses-001" / "beh")
+        self.assertTrue(result["session_file"].name.startswith("sub-BC03_ses-001_task-RETBAR2_"))
         self.assertEqual((meta["screen_width"], meta["viewing_distance"]), (44.5, 122.0))
         self.assertEqual(meta["rig_file"]["ignored"], ["start_fixation", "end_fixation"])
         self.assertEqual(meta["controls_file"]["controls_to_dismiss"], ["SPACE"])

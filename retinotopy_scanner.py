@@ -11,6 +11,7 @@ import csv
 from datetime import datetime, timezone
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from time import perf_counter
@@ -31,7 +32,7 @@ MASKS = {1: ("swippingBars", "bar", 1680), 2: ("swippingBars", "bar", 1680),
          3: ("rotatingWedge", "wedge", 480), 4: ("rotatingWedge", "wedge", 480),
          5: ("expendingCircles", "circle", 420), 6: ("expendingCircles", "circle", 420)}
 #: Each setting a rig file can decide: a command-line flag wins, then --rig, then this.
-DEFAULTS = {"subject": 0, "run": 1, "controls": ROOT / "controls" / "keyboard.json",
+DEFAULTS = {"subject": "0", "run": 1, "controls": ROOT / "controls" / "keyboard.json",
             "output": ROOT / "data", "screen_width": 30.0, "viewing_distance": 50.0,
             "display": 0, "windowed": False, "vsync": True, "window_size": (1024, 768)}
 #: fmri-gym's photodiode patch colours: full contrast whatever the background.
@@ -58,8 +59,10 @@ def load_orders(assets, subject, run, lead_in=-1, duration=None):
         raise ValueError("Run must be 1-6 and subject must be a nonnegative integer.")
     order_dir = Path(assets) / "StimuliOrder"
     masks, = read_columns(order_dir / "maskOrderRetinotopy.csv", [RUNS[run-1]])
-    patterns, dots = read_columns(order_dir / f"sub-{subject:03d}_stimuliOrderRetinotopy.csv",
-                                  [f"run{run}_pattern", f"run{run}_dotColor"])
+    order = order_dir / f"sub-{subject:03d}_stimuliOrderRetinotopy.csv"
+    if not order.is_file():
+        raise ValueError(f"No stimulus order {order}: choose one that exists with --order.")
+    patterns, dots = read_columns(order, [f"run{run}_pattern", f"run{run}_dotColor"])
     if not masks or len({len(masks), len(patterns), len(dots)}) != 1:
         raise ValueError("Mask, pattern and dot schedules must be nonempty and equal length.")
     rows = np.column_stack((masks, patterns, dots)).astype(np.int32)
@@ -141,9 +144,51 @@ def photodiode_square(window_px, canvas_px, corner, size_px):
     return (x, y), side
 
 
+def bids_names(subject, session=None, order=None):
+    """The participant and the session as the other DBP tasks name them, and the participant's
+    stimulus order.
+
+    :param subject: ``sub-BC03``, ``BC03`` or a number (``3``: ``sub-003``).
+    :param session: ``ses-001``, ``001`` or a number (``1``: ``ses-001``); ``None`` or blank:
+        no session.
+    :param order: which ``assets/StimuliOrder/sub-NNN_...csv`` to play; ``None``: the number
+        in the participant's name (``sub-BC03``: 3; without one: 0).
+    :return: ``(subject label, session label or None, order)``.
+    :raises ValueError: for a name that is no BIDS label, or a negative order.
+    """
+    def label(value, prefix, digits):
+        text = str(value).strip()
+        text = text[len(prefix):] if text.lower().startswith(prefix) else text
+        if not re.fullmatch(r"[A-Za-z0-9]+", text):
+            raise ValueError(f"{value!r} is no {prefix}<label>: letters and digits only.")
+        return prefix + (f"{int(text):0{digits}d}" if text.isdigit() else text)
+    subject_label = label(subject, "sub-", 3)
+    session_label = label(session, "ses-", 3) if session is not None and str(session).strip() else None
+    if order is None:
+        order = int(re.sub(r"\D", "", subject_label) or 0)
+    if order < 0:
+        raise ValueError("The stimulus order must be a nonnegative integer.")
+    return subject_label, session_label, order
+
+
+def output_stem(a):
+    """Where a run's files go and how their names start, without the date:
+    ``<data root>/sub-XX/ses-NNN/beh/sub-XX_ses-NNN_task-<stimulus>``, the BIDS tree the other
+    DBP tasks write; no ``ses-NNN`` without ``--session``. A folder given with ``--output`` is
+    used as it is."""
+    names = [n for n in (a.subject_label, a.session_label) if n]
+    folder = a.output if a.sources["output"] == "command line" else a.output.joinpath(*names, "beh")
+    return folder / "_".join((*names, f"task-{RUNS[a.run-1]}"))
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("-s", "--subject", type=int, help="Nonnegative subject ID (default 0)")
+    p.add_argument("-s", "--subject", help="Participant: sub-BC03, BC03, or a number (3: sub-003; "
+                                           "default 0)")
+    p.add_argument("--session", help="Session: ses-001, 001 or 1; without it, no ses- folder")
+    p.add_argument("--order", type=int,
+                   help="Stimulus order file, assets/StimuliOrder/sub-NNN_... (default: the number "
+                        "in the participant's name, else 0)")
     p.add_argument("-r", "--run", type=int, choices=range(1, 7), help="Run 1-6 (default 1)")
     p.add_argument("--controls", type=Path,
                    help="Controls JSON: response bindings, start controls and on-screen labels "
@@ -152,7 +197,9 @@ def parse_args(argv=None):
                    help="fmri-gym rig JSON: display, window, screen geometry, controllers, "
                         "trigger key, output folder and photodiode patch")
     p.add_argument("--assets", type=Path, default=ROOT / "assets")
-    p.add_argument("--output", type=Path, help="Output folder (default: rig data_root, else data/)")
+    p.add_argument("--output", type=Path,
+                   help="Folder for the run's files, used as it is (default: sub-XX/ses-NNN/beh/ "
+                        "in the rig's data_root, else in data/)")
     p.add_argument("--screen-width", type=float,
                    help="Physical full display width, cm (default: rig geometry, else 30)")
     p.add_argument("--viewing-distance", type=float,
@@ -227,8 +274,9 @@ def validate_args(a):
         raise ValueError("duration must be finite and greater than zero.")
     if not math.isfinite(a.instructions_duration) or a.instructions_duration < 0:
         raise ValueError("instructions_duration must be finite and zero or more.")
-    if a.subject < 0 or a.display < 0:
-        raise ValueError("Subject and display must be nonnegative.")
+    a.subject_label, a.session_label, a.order = bids_names(a.subject, a.session, a.order)
+    if a.display < 0:
+        raise ValueError("The display must be nonnegative.")
     if a.skip_triggers < 0:
         raise ValueError("skip_triggers must be nonnegative.")
     if not 0 <= a.trigger_bit <= 15 or a.trigger_level not in (0, 1):
@@ -312,7 +360,7 @@ def run_experiment(a):
     # With --subject, --run, --rig and --controls all given there is nothing to ask: the
     # first screen is the window's, which ends waiting for the trigger.
     if a.dialog:
-        info = {"Subject ID": str(a.subject), "Run": [RUNS[a.run-1]] + [r for r in RUNS if r != RUNS[a.run-1]],
+        info = {"Subject ID": str(a.subject), "Session (blank = none)": a.session or "", "Run": [RUNS[a.run-1]] + [r for r in RUNS if r != RUNS[a.run-1]],
                 "Controls file": str(a.controls), "Rig file": str(a.rig or "(none)"),
                 "Screen width (cm)": a.screen_width, "Viewing distance (cm)": a.viewing_distance,
                 "Display index": a.display, "Windowed preview": a.windowed,
@@ -329,7 +377,8 @@ def run_experiment(a):
                                fixed=["Rig file"]).OK:
             return
         before = dict(vars(a))
-        a.subject = int(info["Subject ID"])
+        a.subject = str(info["Subject ID"])
+        a.session = str(info["Session (blank = none)"])
         a.run = RUNS.index(info["Run"]) + 1
         a.controls = Path(info["Controls file"])
         a.screen_width = float(info["Screen width (cm)"])
@@ -358,7 +407,7 @@ def run_experiment(a):
         print("Warning: screen width or viewing distance is a default, not this display's: the "
               "visual angle is uncalibrated. Give the rig a screen geometry or pass "
               "--screen-width and --viewing-distance.", file=sys.stderr)
-    rows, dropped = load_orders(a.assets, a.subject, a.run, a.lead_in, a.duration)
+    rows, dropped = load_orders(a.assets, a.order, a.run, a.lead_in, a.duration)
     overlay = instruction_steps(rows, a.instructions_duration)
     if overlay / RATE < a.instructions_duration:
         print(f"Instructions shortened to {overlay/RATE:.2f} s, where the initial fixation "
@@ -366,9 +415,10 @@ def run_experiment(a):
     instructions = (f"{RUNS[a.run-1]} | {len(rows)/RATE:.1f} seconds\n\n"
                     f"Keep looking at the central dot.\nPress {controls.describe(controls.actions)} "
                     "whenever its color changes.")
-    a.output.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
-    stem = a.output / f"sub-{a.subject:03d}_{RUNS[a.run-1]}_{stamp}"
+    stem = output_stem(a)
+    stem = stem.with_name(f"{stem.name}_{stamp}")
+    stem.parent.mkdir(parents=True, exist_ok=True)
     meta = {k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items()}
     meta.update(upstream_commit=UPSTREAM_COMMIT, psychopy_version=psychopy.__version__,
                 run_label=RUNS[a.run-1], stimulus_rate_hz=RATE, dropped_lead_in_steps=dropped,
@@ -700,7 +750,7 @@ def main(argv=None):
         validate_args(a)
         controls = load_controls(a.controls)
         kinds = controller_kinds(a, rig, controls)
-        rows, dropped = load_orders(a.assets, a.subject, a.run, a.lead_in, a.duration)
+        rows, dropped = load_orders(a.assets, a.order, a.run, a.lead_in, a.duration)
         patterns, masks, _ = preload(a.assets, a.run, rows)
         start = ("VPixx DIN trigger or " if a.scanner else f"scanner key {a.trigger} or " if a.trigger
                  else "") + f"operator {controls.describe(controls.dismiss)}"
@@ -709,7 +759,8 @@ def main(argv=None):
               f"Controls {controls.path}: responses {controls.describe(controls.actions)}; "
               f"controller {' or '.join(kinds) if kinds else 'none needed'}; starts on {start}.")
         if rig is not None:
-            print(f"Rig {rig.describe()}; output {a.output}.")
+            print(f"Rig {rig.describe()}.")
+        print(f"Output {output_stem(a)}_<date>_*.")
     else:
         run_experiment(a)
 
