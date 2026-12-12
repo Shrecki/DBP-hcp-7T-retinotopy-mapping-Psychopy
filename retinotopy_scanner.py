@@ -236,8 +236,8 @@ def parse_args(argv=None):
     p.add_argument("--trigger-level", type=int, choices=(0, 1), default=0, help="Active scanner level: 0=low, 1=high")
     p.add_argument("--skip-triggers", type=int, default=0, help="Ignore N fresh pulses, then start on pulse N+1")
     p.add_argument("--trigger", help="Keyboard scanner trigger key such as 5 (default: rig "
-                                     "triggers.sync.key; blank: none). A controls_to_dismiss "
-                                     "control from the operator starts the run too")
+                                     "triggers.sync.key; blank: none: the run then starts on "
+                                     "the experimenter's RETURN)")
     p.add_argument("--no-dialog", action="store_true",
                    help="Skip the settings dialog; also skipped when --subject, --run, --rig "
                         "and --controls are all given")
@@ -265,7 +265,7 @@ def apply_rig(a):
             a.sources[name] = "rig" if name in from_rig else "default"
             setattr(a, name, from_rig.get(name, default))
     # VPixx unless a rig says how its scanner starts the run; then the rig's trigger key, or
-    # none. The operator's controls_to_dismiss start it in every case.
+    # none: the experimenter's RETURN then starts it.
     a.sources["scanner"] = "command line" if a.scanner is not None else "rig" if rig else "default"
     if a.scanner is None:
         a.scanner = rig is None
@@ -452,6 +452,9 @@ def run_experiment(a):
     validate_args(a)
     controls = load_controls(a.controls)
     kinds = controller_kinds(a, rig, controls)
+    if controls.ignored:
+        print(f"{controls.path}: not used by the retinotopy: {', '.join(controls.ignored)} (the "
+              f"scanner starts a run, after the experimenter's {READY_KEY})", file=sys.stderr)
     if rig is not None and rig.ignored:
         baseline = (" (the schedules hold their own fixation baseline)"
                     if {"start_fixation", "end_fixation"} & set(rig.ignored) else "")
@@ -534,7 +537,7 @@ def run_experiment(a):
                     item["pulse_number"] = pulse_count
                     if pulse_count <= a.skip_triggers:
                         item["role"] = "skipped"
-                    elif start_trigger is None and start_press is None:  # Not started by the operator.
+                    elif start_trigger is None and start_press is None:
                         item["role"] = "start"
                         start_trigger = item
                         start_sync = dict(scanner.sync)
@@ -577,7 +580,7 @@ def run_experiment(a):
             stim.setImage(compose(patterns[first_pattern], masks[first_mask], rgba), log=False)
         dot.fillColor = COLORS[first_dot]
         keyboard_trigger = not a.scanner and bool(a.trigger)
-        start_press = None  # (control, clock time, source) of a trigger key or operator press
+        start_press = None  # (control, clock time, source): the trigger key, or the experimenter's READY_KEY
         calibration = "Windowed preview (visual angle uncalibrated)" if a.windowed else f"Maximum eccentricity: {eccentricity:.2f} degrees"
         if a.scanner:
             status("Connecting to scanner input...\nDo not start the scanner yet.")
@@ -588,14 +591,16 @@ def run_experiment(a):
                         din_log_backend=scanner.log_backend)
         # Two steps, as in fmri-gym. The run is loaded and waits for the experimenter: nothing
         # starts it yet, so the pulses of another sequence (a localizer, a field map) pass by.
-        # On READY_KEY it waits for the scanner, and says so on screen; it then starts on
-        # whichever comes first: the scanner (TTL or trigger key) or the operator pressing a
-        # controls_to_dismiss control. What the operator needs goes to the console.
+        # On READY_KEY it waits for the scanner, and says so on screen; the scanner alone (its
+        # TTL or its trigger key) then starts it. No key or button does in its place: a run
+        # started by hand is not aligned to the acquisition, and nothing in the images says so.
+        # Without a scanner trigger (a rig whose sync mode is none) READY_KEY starts the run.
+        # What the operator needs goes to the console.
         scanner_wait = (f"scanner TTL on DIN bit {a.trigger_bit}, active {a.trigger_level}" if a.scanner
                         else f"scanner key {a.trigger}" if keyboard_trigger else "")
         skip = f" (skip {a.skip_triggers}, start on pulse {a.skip_triggers+1})" if scanner_wait else ""
         print(f">>> READY {RUNS[a.run-1]} | {len(rows)/RATE:.1f} s | {calibration}\n"
-              f"    Press {READY_KEY} to wait for the scanner.\n"
+              f"    Press {READY_KEY} to {'wait for the scanner' if scanner_wait else 'start the run (no scanner trigger)'}.\n"
               f"    {STOP_KEYS['run']} stops the run, {STOP_KEYS['session']} the session; "
               "the data are saved.", file=sys.stderr)
         status("Please keep your head as still as possible.")
@@ -614,12 +619,16 @@ def run_experiment(a):
             # the device retains edges from here, even during the waiting flip.
             scanner.arm()
             meta["scanner_armed_device_time_s"] = scanner.armed_time
-        print(f">>> WAITING for the scanner: starts on {scanner_wait + skip + ', or ' if scanner_wait else ''}"
-              f"the operator's {controls.describe(controls.dismiss)}; then {overlay/RATE:g} s of "
-              "instructions.", file=sys.stderr)
-        status("Waiting for scanner")  # Its check also stops on a READY_KEY that came with CTRL.
+        if scanner_wait:
+            print(f">>> WAITING for the scanner: starts on {scanner_wait}{skip}; then "
+                  f"{overlay/RATE:g} s of instructions.", file=sys.stderr)
+            status("Waiting for scanner")  # Its check also stops on a READY_KEY that came with CTRL.
+        else:
+            stops.check()
         kb.clearEvents()
         clock.reset()
+        if not scanner_wait:
+            start_press = (READY_KEY, 0., "experimenter")
         while start_trigger is None and start_press is None:
             stops.check()
             if scanner is not None:
@@ -633,13 +642,8 @@ def run_experiment(a):
                     if pulse_count > a.skip_triggers:
                         start_press = (control, key.rt, "trigger_key")
                         break
-                elif control in controls.dismiss:
-                    start_press = (control, key.rt, "operator")
-                    break
-            # Presses before stimulus onset are no responses; reading surfaces disconnects.
-            for control in pad.read() if pad is not None else ():
-                if start_trigger is None and start_press is None and control in controls.dismiss:
-                    start_press = (control, clock.getTime(), "operator")
+            if pad is not None:
+                pad.read()  # Presses before stimulus onset are no responses; reading surfaces disconnects.
             if start_trigger is None and start_press is None:
                 core.wait(.001)
         meta["start_source"] = "vpixx_ttl" if start_trigger is not None else start_press[2]
@@ -833,8 +837,8 @@ def main(argv=None):
         kinds = controller_kinds(a, rig, controls)
         rows, dropped = load_orders(a.assets, a.order, a.run, a.lead_in, a.duration)
         patterns, masks, _ = preload(a.assets, a.run, rows)
-        start = ("VPixx DIN trigger or " if a.scanner else f"scanner key {a.trigger} or " if a.trigger
-                 else "") + f"operator {controls.describe(controls.dismiss)}"
+        start = ("the VPixx DIN trigger, after " if a.scanner else f"scanner key {a.trigger}, after "
+                 if a.trigger else "") + f"the experimenter's {READY_KEY}"
         print(f"Validated {RUNS[a.run-1]}: {len(rows)} steps, {len(rows)/RATE:.3f} s; "
               f"{len(patterns)} patterns, {len(masks)} masks; {dropped} baseline steps removed.\n"
               f"Controls {controls.path}: responses {controls.describe(controls.actions)}; "

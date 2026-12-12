@@ -263,18 +263,22 @@ class ControlsFileTests(unittest.TestCase):
             return cf.load_controls(write_json(tmp, "controls.json", data))
 
     def test_example_in_fmri_gym_names_with_any_case(self):
-        controls = self.load({"controls": {"CONTROLLER_BUTTON_A": 0},
-                              "controls_to_dismiss": ["CONTROLLER_BUTTON_A", "space"],
+        controls = self.load({"controls": {"controller_button_a": 0, "space": 1},
                               "labels": {"CONTROLLER_BUTTON_A": "A"}})
-        self.assertEqual(controls.actions, {"CONTROLLER_BUTTON_A": 0})
-        self.assertEqual(controls.dismiss, ("CONTROLLER_BUTTON_A", "SPACE"))
-        self.assertEqual(controls.describe(controls.dismiss), "A or SPACE")
+        self.assertEqual(controls.actions, {"CONTROLLER_BUTTON_A": 0, "SPACE": 1})
+        self.assertEqual(controls.describe(controls.actions), "A or SPACE")
         self.assertEqual(controls.controller_controls(), {"CONTROLLER_BUTTON_A"})
+        self.assertEqual(controls.ignored, ())
+
+    def test_fmri_gym_controls_to_dismiss_is_read_past(self):
+        # No control starts a run in the scanner's place: the key is named as not used.
+        controls = self.load({"controls": {"SPACE": 0}, "controls_to_dismiss": ["CONTROLLER_BUTTON_START"]})
+        self.assertEqual(controls.ignored, ("controls_to_dismiss",))
+        self.assertEqual(controls.controller_controls(), frozenset())  # Opens no controller.
 
     def test_psychopy_key_names_and_defaults(self):
         controls = self.load({"controls": {"num_1": 1, "equal": 2, "": 0}})
         self.assertEqual(controls.actions, {"KP1": 1, "EQUALS": 2})
-        self.assertEqual(controls.dismiss, ("SPACE",))
         self.assertEqual(cf.key_control("num_1"), "KP1")
         self.assertIsNone(cf.key_control("lcommand"))
         self.assertEqual(cf.key_control(["space", 1.5]), "SPACE")   # PsychoPy without Psychtoolbox
@@ -284,7 +288,7 @@ class ControlsFileTests(unittest.TestCase):
         gmpd3 = cf.load_controls(GMPD3_CONTROLS)
         self.assertEqual(gmpd3.actions, {"CONTROLLER_BUTTON_A": 0})  # One response button.
         self.assertEqual(gmpd3.describe(gmpd3.actions), "A")
-        self.assertEqual(gmpd3.dismiss, ("SPACE",))  # The operator's, never the participant's.
+        self.assertEqual((gmpd3.ignored, cf.load_controls(KEYBOARD_CONTROLS).ignored), ((), ()))
 
     def test_every_problem_is_named(self):
         cases = [({}, "missing"),
@@ -293,7 +297,6 @@ class ControlsFileTests(unittest.TestCase):
                  ({"controls": {"CONTROLLER_AXIS_LEFTX_LEFT": 0}}, "stick"),
                  ({"controls": {"A": "zero"}}, "integer"),
                  ({"controls": {"A+B": 0}}, "on its own"),
-                 ({"controls": {"A": 0}, "controls_to_dismiss": "SPACE"}, "list"),
                  ({"controls": {"A": 0}, "labels": {"A": ""}}, "name on screen"),
                  ({"controls": {"A": 0}, "curriculum": []}, "unknown key")]
         for data, message in cases:
@@ -465,12 +468,12 @@ class OutputNameTests(unittest.TestCase):
 class RuntimeTests(unittest.TestCase):
     """Use independent fake host/device clocks, never real PsychoPy or USB."""
     def simulate(self, output, preview=False, abort_wait=False, abort_run=False, batch_start=False,
-                 connect_error=False, keyboard_ttl=False, controls=GMPD3_CONTROLS, space_start=None,
-                 pad_start=False, run_keys=(), arguments=None, extra=(), stop="run",
+                 connect_error=False, keyboard_ttl=False, controls=GMPD3_CONTROLS, space=False,
+                 pad_press=False, run_keys=(), arguments=None, extra=(), stop="run",
                  early_keys=()):
-        if space_start is None:
-            space_start = preview  # The operator's Space, first thing on the waiting screen.
-        state = SimpleNamespace(time=0., started=False, frames=0, key_started=not space_start,
+        # space, pad_press: the operator's Space and the participant's A while the run waits
+        # for the scanner, which start nothing.
+        state = SimpleNamespace(time=0., started=False, frames=0, key_started=not space,
                                 scanner_reads=0, closed=False, scanner_closed=False,
                                 resets=[], scans_at_start=None, sent_frames=set(),
                                 window=None, pads=[], pad_reads=0, fives=0, x11=[], texts=[],
@@ -597,7 +600,7 @@ class RuntimeTests(unittest.TestCase):
                 state.pads.append(kinds)
             def read(self):
                 state.pad_reads += 1
-                if pad_start and not state.started and state.pad_reads == 3:
+                if pad_press and not state.started and state.pad_reads == 3:
                     return ["CONTROLLER_BUTTON_A"]
                 # B then A: only the button the controls file binds is a response.
                 return ["CONTROLLER_BUTTON_B", "CONTROLLER_BUTTON_A"] if state.started and state.frames == 5 else []
@@ -742,8 +745,11 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result["state"].scanner_reads, 0)
         self.assertEqual(result["meta"]["status"], "completed")
         self.assertAlmostEqual(result["meta"]["actual_duration_s"], .6)
+        # No scanner trigger: the experimenter's RETURN starts the run.
         self.assertIn("start_key_to_first_flip_s", result["meta"])
-        self.assertEqual(result["meta"]["start_control"], "SPACE")
+        self.assertEqual((result["meta"]["start_source"], result["meta"]["start_control"]),
+                         ("experimenter", "RETURN"))
+        self.assertFalse(any(text == "Waiting for scanner" for _, text in result["state"].texts))
         self.assertNotIn("scanner", result)
         self.assertEqual([e["key"] for e in result["responses"] if e["kind"] == "response"],
                          ["CONTROLLER_BUTTON_A"])
@@ -762,7 +768,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_waiting_screen_then_instructions_over_the_baseline(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = self.simulate(Path(tmp), preview=True, controls=KEYBOARD_CONTROLS,
+            result = self.simulate(Path(tmp), keyboard_ttl=True, controls=KEYBOARD_CONTROLS,
                                    extra=("--instructions-duration", "0.2"))
         meta = result["meta"]
         waiting = [text for started, text in result["state"].texts if not started]
@@ -782,34 +788,16 @@ class RuntimeTests(unittest.TestCase):
         # The dot turned black at step 2, under the instructions: no change the participant saw.
         self.assertEqual([s["dot_changed"] for s in steps], ["False"] * 9)
 
-    def test_controller_start_control_starts_the_run(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            controls = write_json(tmp, "c.json", {"controls": {"CONTROLLER_BUTTON_A": 0},
-                                                  "controls_to_dismiss": ["CONTROLLER_BUTTON_A", "SPACE"]})
-            result = self.simulate(Path(tmp), preview=True, space_start=False, pad_start=True,
-                                   controls=controls)
-        self.assertEqual(result["meta"]["status"], "completed")
-        self.assertEqual(result["meta"]["start_control"], "CONTROLLER_BUTTON_A")
-        self.assertEqual(result["meta"]["start_source"], "operator")
-
-    def test_operator_starts_before_the_vpixx_trigger(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            result = self.simulate(Path(tmp), space_start=True)
-        meta = result["meta"]
-        self.assertEqual((meta["status"], meta["start_source"], meta["start_control"]),
-                         ("completed", "operator", "SPACE"))
-        pulses = [event for event in result["scanner"] if event["kind"] == "trigger"]
-        # Pulses during the run never become a start; nothing is timed from them.
-        self.assertEqual([event["role"] for event in pulses], ["skipped", "skipped", "subsequent"])
-        self.assertNotIn("scanner_start_trigger_device_time_s", meta)
-        self.assertNotIn("scanner_trigger_to_first_flip_s_estimate", meta)
-
-    def test_operator_starts_before_the_scanner_key(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            result = self.simulate(Path(tmp), keyboard_ttl=True, space_start=True)
-        self.assertEqual((result["meta"]["start_source"], result["meta"]["start_control"]),
-                         ("operator", "SPACE"))
-        self.assertEqual(result["meta"]["status"], "completed")
+    def test_only_the_scanner_starts_a_run_that_waits_for_it(self):
+        # The operator's Space and the participant's A, pressed on "Waiting for scanner".
+        for scanner, source in ((dict(), "vpixx_ttl"), (dict(keyboard_ttl=True), "trigger_key")):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                result = self.simulate(Path(tmp), space=True, pad_press=True, **scanner)
+                meta = result["meta"]
+                self.assertEqual((meta["status"], meta["start_source"]), ("completed", source))
+                # Neither is a response either: the run had not started.
+                self.assertEqual(len([e for e in result["responses"] if e["kind"] == "response"]), 1)
+        self.assertEqual(result["state"].fives, 3)  # Two skipped, started on the third.
 
     def test_nothing_starts_the_run_before_the_experimenters_return(self):
         with tempfile.TemporaryDirectory() as tmp:  # Scanner pulses and a Space, then RETURN.
@@ -822,14 +810,6 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             result = self.simulate(Path(tmp))
         self.assertTrue(result["state"].armed_ready)
-
-    def test_trigger_key_listed_to_dismiss_still_skips_pulses(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            controls = write_json(tmp, "c.json", {"controls": {"SPACE": 0},
-                                                  "controls_to_dismiss": ["5", "SPACE"]})
-            result = self.simulate(Path(tmp), keyboard_ttl=True, controls=controls)
-        self.assertEqual(result["meta"]["start_source"], "trigger_key")
-        self.assertEqual(result["state"].fives, 3)  # Two skipped, started on the third.
 
     def test_rig_and_controls_go_straight_to_the_trigger_without_a_dialog(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -852,7 +832,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(result["session_file"].name.startswith("sub-BC03_ses-001_task-RETBAR2_"))
         self.assertEqual((meta["screen_width"], meta["viewing_distance"]), (44.5, 122.0))
         self.assertEqual(meta["rig_file"]["ignored"], ["start_fixation", "end_fixation"])
-        self.assertEqual(meta["controls_file"]["controls_to_dismiss"], ["SPACE"])
+        self.assertEqual(meta["controls_file"]["controls"], {"CONTROLLER_BUTTON_A": 0})
         self.assertEqual(meta["start_source"], "trigger_key")
         self.assertEqual(result["state"].pads, [(ci.GMPD3,)])
         # Xlib thread-safe once, before the window or the controller's display opened.

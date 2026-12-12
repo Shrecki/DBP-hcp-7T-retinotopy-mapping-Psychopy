@@ -1,11 +1,9 @@
 {
-  "# what": "Current Designs GMPD3 (932 in USB joystick mode): A is the fixation-task response, the only one, so the instructions name one button and a press of another is not taken for a response. To answer with another button, put its name in \"controls\" (CONTROLLER_BUTTON_Y, CONTROLLER_BUTTON_B, CONTROLLER_BUTTON_X, CONTROLLER_AXIS_TRIGGERLEFT, CONTROLLER_AXIS_TRIGGERRIGHT) with the code to log, and its label in \"labels\". The operator's Space starts the run if the scanner has not. No participant button starts it, so a press while waiting cannot start the run before the scanner.",
+  "# what": "Current Designs GMPD3 (932 in USB joystick mode): A is the fixation-task response, the only one, so the instructions name one button and a press of another is not taken for a response. To answer with another button, put its name in \"controls\" (CONTROLLER_BUTTON_Y, CONTROLLER_BUTTON_B, CONTROLLER_BUTTON_X, CONTROLLER_AXIS_TRIGGERLEFT, CONTROLLER_AXIS_TRIGGERRIGHT) with the code to log, and its label in \"labels\". No button starts a run: the scanner does, after the experimenter's RETURN.",
   "controls": {
     "CONTROLLER_BUTTON_A": 0
   },
-  "controls_to_dismiss": ["SPACE"],
   "labels": {
-    "CONTROLLER_BUTTON_A": "A",
-    "SPACE": "Space"
+    "CONTROLLER_BUTTON_A": "A"
   }
 }
