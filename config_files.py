@@ -11,7 +11,7 @@ A **controls file** (``--controls``) binds the participant's controls::
 - ``controls`` (required): each control that counts as a fixation-task
   response, mapped to the action code logged with each press of it.
 - ``controls_to_dismiss`` (default ``["SPACE"]``): the operator's controls
-  that dismiss the "Waiting for trigger" screen and start the run. The scanner
+  that dismiss the "Waiting for scanner" screen and start the run. The scanner
   (its VPixx TTL or trigger key) starts it too: whichever comes first.
 - ``labels`` (optional): how a control is named on screen; without one, its
   name without ``CONTROLLER_BUTTON_``/``CONTROLLER_AXIS_``.

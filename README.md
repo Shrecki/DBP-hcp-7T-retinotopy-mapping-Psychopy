@@ -2,7 +2,7 @@
 
 A PsychoPy experiment for presenting retinotopic mapping stimuli during fMRI. It combines precomputed bar, wedge, and ring masks with changing image patterns, displays a central fixation task, and records participant responses from the keyboard or a game controller (a Current Designs GMPD3 or an Xbox-layout pad).
 
-Each run waits on a **Waiting for trigger** screen and starts on whichever comes first: the scanner (a VPixx PROPixx controller digital input or a scanner keyboard pulse) or the operator's start key. The participant then sees the run's instructions for the first seconds of the initial fixation baseline, so the stimulus schedule keeps its timing against the scanner. Which controls count as responses, which are the operator's start keys, and how they are named on screen come from a **controls file** (`--controls`); the display, screen geometry, controllers, trigger key and output folder can come from an [fmri-gym](https://github.com/tomov/fmri-gym) **rig file** (`--rig`). A controller is opened only when the controls file binds one. Schedule validation and synthetic tests can run without connected hardware.
+Each run loads, then waits for the experimenter: on **Return** it shows **Waiting for scanner**, and from then on starts on whichever comes first: the scanner (a VPixx PROPixx controller digital input or a scanner keyboard pulse) or the operator's start key. The participant then sees the run's instructions for the first seconds of the initial fixation baseline, so the stimulus schedule keeps its timing against the scanner. Which controls count as responses, which are the operator's start keys, and how they are named on screen come from a **controls file** (`--controls`); the display, screen geometry, controllers, trigger key and output folder can come from an [fmri-gym](https://github.com/tomov/fmri-gym) **rig file** (`--rig`). A controller is opened only when the controls file binds one. Schedule validation and synthetic tests can run without connected hardware.
 
 ## Project contents
 
@@ -109,7 +109,7 @@ python retinotopy_scanner.py --validate-only --subject 1 --run 1 --lead-in 2 --d
 python retinotopy_scanner.py --no-vpixx --windowed --subject 1 --run 1 --lead-in 2 --duration 30
 ```
 
-Confirm the settings in the dialog, wait for loading and refresh measurement to finish, then press **Space** at the waiting screen. This presents a 30-second, uncalibrated 1024 × 768 preview with two seconds of the initial baseline retained. The default controls file, `controls/keyboard.json`, makes Space the response too, so no controller is needed; add `--controls controls/gmpd3.json` to answer on a GMPD3, which must then remain connected. Press **Ctrl+Return** to end the run and save the available data ([Stopping a run](#stopping-a-run)).
+Confirm the settings in the dialog, wait for loading and refresh measurement to finish, then press **Return**, and **Space** at the **Waiting for scanner** screen. This presents a 30-second, uncalibrated 1024 × 768 preview with two seconds of the initial baseline retained. The default controls file, `controls/keyboard.json`, makes Space the response too, so no controller is needed; add `--controls controls/gmpd3.json` to answer on a GMPD3, which must then remain connected. Press **Ctrl+Return** to end the run and save the available data ([Stopping a run](#stopping-a-run)).
 
 ### Run with VPixx scanner triggering
 
@@ -123,7 +123,7 @@ VPixx triggering and fullscreen presentation are enabled by default without a ri
 2. Enter the physical full-display width and eye-to-display viewing distance in centimetres.
 3. Keep **Use VPixx for scanner trigger** enabled and enter the lab's verified DIN bit, active level, and number of initial pulses to skip.
 4. Leave duration blank and lead-in at `-1` for the full schedule.
-5. Wait until the experiment reports that it is waiting for scanner TTL before starting acquisition.
+5. When the console says `READY`, press **Return**. Start the acquisition once the screen reads **Waiting for scanner**: the VPixx input is armed at that moment, not before.
 
 The default trigger is **DIN bit 4, active low**, with no pulses skipped. These defaults must match the actual wiring. After arming, the experiment ignores old events and requires a fresh active edge; a line already active at arming must return inactive first. With `--skip-triggers N`, it starts on fresh pulse **N + 1**. Later pulses are logged without restarting the stimulus schedule.
 
@@ -151,7 +151,13 @@ This skips four key pulses and starts on the fifth. Subsequent `5` pulses are re
 python retinotopy_scanner.py --subject 1 --run 3 --rig ../fmri-gym/configs/BC/rigs/3T_MIT_GMPD3.json --controls controls/gmpd3.json
 ```
 
-With `--subject`, `--run`, `--rig` and `--controls` all given, no settings dialog opens: the experiment window loads the stimuli, measures the refresh rate, and stops at a screen reading only **Waiting for trigger**; the run, its calibration, what starts it and the stop keys are printed to the console for the operator. Here the rig puts it fullscreen on display 1, calibrates the visual angle from the rig's 44.5 cm screen width at 122 cm, and starts on the scanner's `5` key or the operator's Space, whichever comes first. A rig starts the run on its own scanner key, so VPixx is off unless `--vpixx` is given.
+With `--subject`, `--run`, `--rig` and `--controls` all given, no settings dialog opens: the experiment window loads the stimuli, measures the refresh rate, and waits for the experimenter (the participant reads *Please keep your head as still as possible.*); the run, its calibration and the keys are printed to the console for the operator. On **Return** the screen reads **Waiting for scanner** and the console says what starts the run. Here the rig puts it fullscreen on display 1, calibrates the visual angle from the rig's 44.5 cm screen width at 122 cm, and starts on the scanner's `5` key or the operator's Space, whichever comes first. A rig starts the run on its own scanner key, so VPixx is off unless `--vpixx` is given.
+
+### The experimenter's Return
+
+A loaded run does not listen to the scanner yet. It shows the participant *Please keep your head as still as possible.* and prints `>>> READY ... Press RETURN to wait for the scanner` on the console. Scanner pulses that arrive now (the end of another sequence, a field map, a test of the trigger) start nothing and are not counted.
+
+On **Return** the screen reads **Waiting for scanner**, the console prints `>>> WAITING for the scanner`, the VPixx input is armed, and `--skip-triggers` counts from there. These are the two steps of an fmri-gym run, with the same key.
 
 ### Stopping a run
 
@@ -161,7 +167,7 @@ With `--subject`, `--run`, `--rig` and `--controls` all given, no settings dialo
 | **Ctrl+Escape** | The run and the session. Its data are saved, and a session script that sets `set -e` stops. | 3 |
 | Ctrl+C in the terminal | As Ctrl+Escape. | 3 |
 
-Both work from the first screen on: while the images load, on the waiting screen, and during the run. Escape or Return alone stops nothing, so a stray press cannot end a run. These are the keys and the exit status of the other DBP tasks: Ctrl+Escape quits an fmri-gym run with status 3, and Ctrl+Return ends a DBP_CogTasks_fMRI run with status 0.
+Both work from the first screen on: while the images load, on the waiting screen, and during the run. Escape alone stops nothing, and Return alone only makes a loaded run wait for the scanner, so a stray press cannot end a run. These are the keys and the exit status of the other DBP tasks: Ctrl+Escape quits an fmri-gym run with status 3, and Ctrl+Return ends a DBP_CogTasks_fMRI run with status 0.
 
 The settings dialog otherwise appears by default and can override command-line and rig values. Add `--no-dialog` to use the supplied arguments directly. A single launch presents one run; launch again for the next run.
 
@@ -180,8 +186,8 @@ The settings dialog otherwise appears by default and can override command-line a
 | Key | Meaning |
 | --- | --- |
 | `controls` | Required. Each control that counts as a fixation-task response, mapped to the integer action code logged with each press of it. Other presses are not recorded. |
-| `controls_to_dismiss` | Default `["SPACE"]`. The operator's controls that dismiss the **Waiting for trigger** screen and start the run. The scanner's trigger starts it too, whichever comes first. A participant's button listed here could start the run before the scanner, so list only the operator's keys for scanner runs. |
-| `labels` | Optional. How a control is named on the waiting screen ("Press A whenever its color changes"); otherwise its name without `CONTROLLER_BUTTON_`/`CONTROLLER_AXIS_`. |
+| `controls_to_dismiss` | Default `["SPACE"]`. The operator's controls that dismiss the **Waiting for scanner** screen and start the run. The scanner's trigger starts it too, whichever comes first. A participant's button listed here could start the run before the scanner, so list only the operator's keys for scanner runs. |
+| `labels` | Optional. How a control is named in the instructions ("Press A whenever its color changes"); otherwise its name without `CONTROLLER_BUTTON_`/`CONTROLLER_AXIS_`. |
 
 Keys starting with `#` are comments. Control names are fmri-gym's ([`humans/inputs/control_names.py`](https://github.com/tomov/fmri-gym/blob/main/humans/inputs/control_names.py)): keys as `SPACE`, `5`, `EQUALS`, `KP5`; controller controls as `CONTROLLER_BUTTON_A` or `CONTROLLER_AXIS_TRIGGERRIGHT`. Case does not matter, and PsychoPy key names such as `space`, `equal` or `num_5` also work. As in fmri-gym, the experimenter's keys (Escape, Return, the modifier keys, F1–F12) cannot be bound, and stick directions are not read. A controller is opened only when a control the run reads is a controller's, so a keyboard-only file never needs one.
 

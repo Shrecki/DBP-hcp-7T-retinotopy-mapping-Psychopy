@@ -35,6 +35,9 @@ MASKS = {1: ("swippingBars", "bar", 1680), 2: ("swippingBars", "bar", 1680),
 DEFAULTS = {"subject": "0", "run": 1, "controls": ROOT / "controls" / "keyboard.json",
             "output": ROOT / "data", "screen_width": 30.0, "viewing_distance": 50.0,
             "display": 0, "windowed": False, "vsync": True, "window_size": (1024, 768)}
+#: What the experimenter presses, once the run is loaded, for it to wait for the scanner:
+#: fmri-gym's start key.
+READY_KEY = "RETURN"
 #: What the experimenter presses to stop: the run alone (the session script goes on to its next
 #: line), or the session (the script stops). With CTRL held, as in fmri-gym, so that no single
 #: stray press stops a run.
@@ -580,25 +583,41 @@ def run_experiment(a):
             status("Connecting to scanner input...\nDo not start the scanner yet.")
             from scanner_input import ScannerInput
             scanner = ScannerInput(a.trigger_bit, a.trigger_level)
-            # Finish loading, texture uploads and refresh measurement before
-            # arming. The device now retains edges even during the ready flip.
             meta.update(python_version=sys.version.split()[0], python_executable=sys.executable,
                         pypixxlib_version=scanner.package_version, din_log_mode="Classic",
                         din_log_backend=scanner.log_backend)
-            scanner.arm()
-            meta["scanner_armed_device_time_s"] = scanner.armed_time
-        # The run starts on whichever comes first: the scanner (TTL or trigger key) or the
-        # operator pressing a controls_to_dismiss control.
-        # The screen says only that; what the operator needs goes to the console.
+        # Two steps, as in fmri-gym. The run is loaded and waits for the experimenter: nothing
+        # starts it yet, so the pulses of another sequence (a localizer, a field map) pass by.
+        # On READY_KEY it waits for the scanner, and says so on screen; it then starts on
+        # whichever comes first: the scanner (TTL or trigger key) or the operator pressing a
+        # controls_to_dismiss control. What the operator needs goes to the console.
         scanner_wait = (f"scanner TTL on DIN bit {a.trigger_bit}, active {a.trigger_level}" if a.scanner
                         else f"scanner key {a.trigger}" if keyboard_trigger else "")
         skip = f" (skip {a.skip_triggers}, start on pulse {a.skip_triggers+1})" if scanner_wait else ""
         print(f">>> READY {RUNS[a.run-1]} | {len(rows)/RATE:.1f} s | {calibration}\n"
-              f"    Starts on {scanner_wait + skip + ', or ' if scanner_wait else ''}the operator's "
-              f"{controls.describe(controls.dismiss)}; then {overlay/RATE:g} s of instructions.\n"
+              f"    Press {READY_KEY} to wait for the scanner.\n"
               f"    {STOP_KEYS['run']} stops the run, {STOP_KEYS['session']} the session; "
               "the data are saved.", file=sys.stderr)
-        status("Waiting for trigger")
+        status("Please keep your head as still as possible.")
+        kb.clearEvents()
+        ready = False
+        while not ready:
+            stops.check()
+            ready = any(key_control(key.name) == READY_KEY
+                        for key in kb.getKeys(waitRelease=False, clear=True))
+            if pad is not None:
+                pad.read()  # Presses here are nothing; reading surfaces a disconnect.
+            if not ready:
+                core.wait(.001)
+        if scanner is not None:
+            # Armed only now: loading, texture uploads and refresh measurement are done, and
+            # the device retains edges from here, even during the waiting flip.
+            scanner.arm()
+            meta["scanner_armed_device_time_s"] = scanner.armed_time
+        print(f">>> WAITING for the scanner: starts on {scanner_wait + skip + ', or ' if scanner_wait else ''}"
+              f"the operator's {controls.describe(controls.dismiss)}; then {overlay/RATE:g} s of "
+              "instructions.", file=sys.stderr)
+        status("Waiting for scanner")  # Its check also stops on a READY_KEY that came with CTRL.
         kb.clearEvents()
         clock.reset()
         while start_trigger is None and start_press is None:

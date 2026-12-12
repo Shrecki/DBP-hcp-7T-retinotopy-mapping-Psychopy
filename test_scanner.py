@@ -466,13 +466,15 @@ class RuntimeTests(unittest.TestCase):
     """Use independent fake host/device clocks, never real PsychoPy or USB."""
     def simulate(self, output, preview=False, abort_wait=False, abort_run=False, batch_start=False,
                  connect_error=False, keyboard_ttl=False, controls=GMPD3_CONTROLS, space_start=None,
-                 pad_start=False, run_keys=(), arguments=None, extra=(), stop="run"):
+                 pad_start=False, run_keys=(), arguments=None, extra=(), stop="run",
+                 early_keys=()):
         if space_start is None:
             space_start = preview  # The operator's Space, first thing on the waiting screen.
         state = SimpleNamespace(time=0., started=False, frames=0, key_started=not space_start,
                                 scanner_reads=0, closed=False, scanner_closed=False,
                                 resets=[], scans_at_start=None, sent_frames=set(),
-                                window=None, pads=[], pad_reads=0, fives=0, x11=[], texts=[])
+                                window=None, pads=[], pad_reads=0, fives=0, x11=[], texts=[],
+                                early=list(early_keys), ready=False, armed_ready=None)
 
         class Clock:
             def __init__(self): self.zero = state.time
@@ -527,6 +529,10 @@ class RuntimeTests(unittest.TestCase):
             def getKeys(self, keyList=None, **kwargs):
                 if keyList:
                     return []
+                if not state.ready:  # The experimenter's RETURN, after any keys that came early.
+                    name = state.early.pop(0) if state.early else "return"
+                    state.ready = name == "return"
+                    return [SimpleNamespace(name=name, rt=self.clock.getTime())]
                 if not state.key_started:
                     state.key_started = True
                     return [SimpleNamespace(name="space", rt=self.clock.getTime())]
@@ -546,6 +552,7 @@ class RuntimeTests(unittest.TestCase):
                 self.max_pending = np.int64(0)
                 self.sync = None
             def arm(self):
+                state.armed_ready = state.ready
                 self.armed_time = 100+state.time
             def read(self):
                 state.scanner_reads += 1
@@ -759,7 +766,9 @@ class RuntimeTests(unittest.TestCase):
                                    extra=("--instructions-duration", "0.2"))
         meta = result["meta"]
         waiting = [text for started, text in result["state"].texts if not started]
-        self.assertEqual(waiting[-1], "Waiting for trigger")
+        # Loaded: the participant's screen until the experimenter's RETURN; then the scanner's.
+        self.assertEqual(waiting[-2:], ["Please keep your head as still as possible.",
+                                        "Waiting for scanner"])
         self.assertFalse(any("Escape exits and saves" in t or "Skip" in t for t in waiting))
         self.assertEqual(meta["instructions_text"], "RETBAR1 | 0.6 seconds\n\nKeep looking at the "
                          "central dot.\nPress Space whenever its color changes.")
@@ -801,6 +810,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual((result["meta"]["start_source"], result["meta"]["start_control"]),
                          ("operator", "SPACE"))
         self.assertEqual(result["meta"]["status"], "completed")
+
+    def test_nothing_starts_the_run_before_the_experimenters_return(self):
+        with tempfile.TemporaryDirectory() as tmp:  # Scanner pulses and a Space, then RETURN.
+            result = self.simulate(Path(tmp), keyboard_ttl=True, early_keys=("5", "5", "5", "5", "space"))
+        self.assertEqual(result["meta"]["start_source"], "trigger_key")
+        self.assertEqual(result["state"].fives, 3)  # Counted from RETURN: two skipped, then the start.
+        self.assertFalse(any(e["kind"] == "trigger" for e in result["responses"]))
+
+    def test_vpixx_is_armed_on_the_experimenters_return(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.simulate(Path(tmp))
+        self.assertTrue(result["state"].armed_ready)
 
     def test_trigger_key_listed_to_dismiss_still_skips_pulses(self):
         with tempfile.TemporaryDirectory() as tmp:
