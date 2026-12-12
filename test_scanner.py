@@ -465,7 +465,7 @@ class RuntimeTests(unittest.TestCase):
     """Use independent fake host/device clocks, never real PsychoPy or USB."""
     def simulate(self, output, preview=False, abort_wait=False, abort_run=False, batch_start=False,
                  connect_error=False, keyboard_ttl=False, controls=GMPD3_CONTROLS, space_start=None,
-                 pad_start=False, run_keys=(), arguments=None, extra=()):
+                 pad_start=False, run_keys=(), arguments=None, extra=(), stop="run"):
         if space_start is None:
             space_start = preview  # The operator's Space, first thing on the waiting screen.
         state = SimpleNamespace(time=0., started=False, frames=0, key_started=not space_start,
@@ -486,6 +486,15 @@ class RuntimeTests(unittest.TestCase):
                 self.nDroppedFrames = 0
                 self.callbacks = []
                 state.window = kwargs
+                # pyglet's window: the stop keys arrive here, with CTRL held.
+                self.winHandle = SimpleNamespace(push_handlers=self.push_handlers,
+                                                 dispatch_events=self.dispatch_events)
+            def push_handlers(self, on_key_press): self.on_key_press = on_key_press
+            def dispatch_events(self):
+                if ((abort_wait and not state.started and state.scanner_reads >= 4)
+                        or (abort_run and state.frames == 5)):
+                    symbol = r.PYGLET_ESCAPE if stop == "session" else r.PYGLET_RETURN
+                    self.on_key_press(symbol, r.PYGLET_CTRL)
             def flip(self):
                 state.time += 1/60
                 if state.started:
@@ -523,10 +532,6 @@ class RuntimeTests(unittest.TestCase):
                 if keyboard_ttl and not state.started:
                     state.fives += 1
                     return [SimpleNamespace(name="5", rt=self.clock.getTime())]
-                if abort_wait and not state.started and state.scanner_reads >= 4:
-                    return [SimpleNamespace(name="escape", rt=self.clock.getTime())]
-                if abort_run and state.frames == 5:
-                    return [SimpleNamespace(name="escape", rt=self.clock.getTime())]
                 if state.started and state.frames == 4 and state.frames not in state.sent_frames:
                     return [SimpleNamespace(name=name, rt=self.clock.getTime()) for name in run_keys]
                 return []
@@ -610,9 +615,10 @@ class RuntimeTests(unittest.TestCase):
                 patch.object(r, "init_x11_threads", side_effect=x11), \
                 patch.object(r, "load_orders", return_value=(rows, 0)), \
                 patch.object(r, "preload", return_value=({}, {}, Image.new("RGBA", (768, 768)))):
-            r.run_experiment(r.parse_args(arguments))
+            exit_status = r.run_experiment(r.parse_args(arguments))
         session = next(output.rglob("*_session.json"))
-        result = {"meta": json.loads(session.read_text()), "state": state, "session_file": session}
+        result = {"meta": json.loads(session.read_text()), "state": state, "session_file": session,
+                  "exit_status": exit_status}
         for label in ("steps", "responses", "flips", "scanner"):
             paths = list(output.rglob(f"*_{label}.csv"))
             if paths:
@@ -660,23 +666,58 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result["state"].scans_at_start, 3)
         self.assertEqual(result["meta"]["status"], "completed")
 
-    def test_escape_while_waiting_saves_partial_run_and_closes_input(self):
+    def test_stop_while_waiting_saves_partial_run_and_closes_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = self.simulate(Path(tmp), abort_wait=True)
         self.assertEqual(result["meta"]["status"], "aborted")
+        self.assertEqual((result["meta"]["stopped_by"], result["exit_status"]), ("CTRL+RETURN", 0))
         self.assertFalse(result["state"].started)
         self.assertTrue(result["state"].scanner_closed)
         self.assertTrue(result["state"].closed)
         self.assertEqual(result["scanner"], [])
         self.assertTrue(all(step["status"] == "not_presented" for step in result["steps"]))
 
-    def test_escape_during_run_removes_stimulus_and_saves(self):
+    def test_stop_during_run_removes_stimulus_and_saves(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = self.simulate(Path(tmp), abort_run=True)
         self.assertEqual(result["meta"]["status"], "aborted")
         self.assertLess(result["meta"]["actual_duration_s"], .6)
         self.assertEqual(result["flips"][-1]["step_index"], "-1")
         self.assertTrue(result["state"].scanner_closed)
+        # CTRL+RETURN stops the run alone: exit status 0, the session script goes on.
+        self.assertEqual((result["meta"]["stopped_by"], result["exit_status"]), ("CTRL+RETURN", 0))
+        self.assertEqual([e["key"] for e in result["responses"] if e["kind"] == "abort"], ["CTRL+RETURN"])
+
+    def test_ctrl_escape_stops_the_session_with_exit_status_3(self):
+        for when in ("abort_wait", "abort_run"):
+            with self.subTest(when=when), tempfile.TemporaryDirectory() as tmp:
+                result = self.simulate(Path(tmp), stop="session", **{when: True})
+                self.assertEqual(result["meta"]["status"], "aborted")
+                self.assertEqual((result["meta"]["stopped_by"], result["exit_status"]), ("CTRL+ESCAPE", 3))
+
+    def test_escape_or_return_alone_stops_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.simulate(Path(tmp), preview=True, controls=KEYBOARD_CONTROLS,
+                                   run_keys=("escape", "return"))
+        self.assertEqual((result["meta"]["status"], result["exit_status"]), ("completed", 0))
+        self.assertEqual(result["responses"], [])
+
+    def test_stop_keys_need_ctrl_and_the_session_wins(self):
+        handlers = {}
+        stops = r.StopKeys(SimpleNamespace(winHandle=SimpleNamespace(
+            push_handlers=lambda **kwargs: handlers.update(kwargs), dispatch_events=lambda: None)))
+        press = handlers["on_key_press"]
+        press(r.PYGLET_ESCAPE, 0)
+        press(r.PYGLET_RETURN, 0)
+        self.assertIsNone(stops.poll())
+        press(r.PYGLET_ENTER, r.PYGLET_CTRL)
+        self.assertEqual(stops.poll(), "run")
+        press(r.PYGLET_ESCAPE, r.PYGLET_CTRL | 1)  # With SHIFT held too.
+        press(r.PYGLET_RETURN, r.PYGLET_CTRL)
+        with self.assertRaises(r.StopRequest) as raised:
+            stops.check()
+        self.assertEqual(raised.exception.what, "session")
+        self.assertIsNone(r.StopKeys(SimpleNamespace()).poll())  # No pyglet window: nothing to read.
 
     def test_keyboard_scanner_start_and_gamepad(self):
         with tempfile.TemporaryDirectory() as tmp:

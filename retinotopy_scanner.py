@@ -35,6 +35,15 @@ MASKS = {1: ("swippingBars", "bar", 1680), 2: ("swippingBars", "bar", 1680),
 DEFAULTS = {"subject": "0", "run": 1, "controls": ROOT / "controls" / "keyboard.json",
             "output": ROOT / "data", "screen_width": 30.0, "viewing_distance": 50.0,
             "display": 0, "windowed": False, "vsync": True, "window_size": (1024, 768)}
+#: What the experimenter presses to stop: the run alone (the session script goes on to its next
+#: line), or the session (the script stops). With CTRL held, as in fmri-gym, so that no single
+#: stray press stops a run.
+STOP_KEYS = {"run": "CTRL+RETURN", "session": "CTRL+ESCAPE"}
+#: The exit status of a run whose session was stopped: fmri-gym's for a run that was quit. A
+#: session script that sets `set -e` stops there.
+SESSION_STOPPED = 3
+#: pyglet's key symbols and CTRL modifier (pyglet.window.key), which are X11's.
+PYGLET_RETURN, PYGLET_ENTER, PYGLET_ESCAPE, PYGLET_CTRL = 0xff0d, 0xff8d, 0xff1b, 1 << 1
 #: fmri-gym's photodiode patch colours: full contrast whatever the background.
 PATCH_LIT, PATCH_DARK = (255, 255, 255), (0, 0, 0)
 
@@ -283,8 +292,8 @@ def validate_args(a):
         raise ValueError("DIN bit must be 0-15; active levels must be 0 or 1.")
     trigger = str(a.trigger).strip()
     a.trigger = control_name(trigger) if trigger else ""
-    if a.trigger == "ESCAPE":
-        raise ValueError("Escape is reserved for ending the run.")
+    if a.trigger in ("ESCAPE", "RETURN"):
+        raise ValueError(f"{a.trigger} is the experimenter's key: it cannot be the scanner's.")
     if a.trigger and a.trigger not in KEYBOARD_KEYS:
         raise ValueError(f"The scanner trigger {a.trigger} must be a keyboard key.")
 
@@ -311,6 +320,48 @@ def controller_kinds(a, rig, controls):
         raise ValueError(f"{controls.path} reads {', '.join(sorted(needed))}, which no controller "
                          f"of {', '.join(allowed)} has all of")
     return kinds
+
+
+class StopRequest(Exception):
+    """The experimenter stopped the run (``what`` = ``"run"``) or the session (``"session"``)."""
+
+    def __init__(self, what):
+        super().__init__(STOP_KEYS[what])
+        self.what = what
+
+
+class StopKeys:
+    """:data:`STOP_KEYS`, read from the window's own key events.
+
+    PsychoPy's keyboard reports a key without its modifiers, so CTRL+RETURN would be a plain
+    RETURN there. pyglet hands each key press to the window with the modifiers held, whichever
+    keyboard PsychoPy reads (Psychtoolbox's or pyglet's).
+    """
+
+    def __init__(self, win):
+        self.request = None
+        self.handle = getattr(win, "winHandle", None)
+        if self.handle is not None:
+            self.handle.push_handlers(on_key_press=self._on_key_press)
+
+    def _on_key_press(self, symbol, modifiers):
+        if not modifiers & PYGLET_CTRL:
+            return
+        if symbol == PYGLET_ESCAPE:
+            self.request = "session"
+        elif symbol in (PYGLET_RETURN, PYGLET_ENTER) and self.request is None:
+            self.request = "run"
+
+    def poll(self):
+        """``"run"``, ``"session"`` or ``None``: what the experimenter asked to stop."""
+        if self.handle is not None:
+            self.handle.dispatch_events()  # Psychtoolbox's keyboard does not read the window's events.
+        return self.request
+
+    def check(self):
+        """:raises StopRequest: when the experimenter asked to stop."""
+        if self.poll() is not None:
+            raise StopRequest(self.request)
 
 
 def json_scalar(value):
@@ -429,6 +480,7 @@ def run_experiment(a):
                 controls_file=controls.record(), rig_file=rig.record() if rig is not None else None)
     steps, responses, flips = [], [], []
     win = scanner = pad = patch = None
+    exit_status = 0
     scanner_events = []
     pulse_count = 0
     start_trigger = start_sync = None
@@ -446,6 +498,7 @@ def run_experiment(a):
         win.mouseVisible = False
         clock = core.Clock()
         kb = keyboard.Keyboard(clock=clock)
+        stops = StopKeys(win)
         text = visual.TextStim(win, color="white", height=24, wrapWidth=min(900, win.size[0]-60), autoLog=False)
         if rig is not None and rig.photodiode is not None:
             corner, size_px = rig.photodiode
@@ -465,8 +518,7 @@ def run_experiment(a):
             text.draw()
             draw_patch(False)
             win.flip()
-            if kb.getKeys(["escape"], waitRelease=False):
-                raise KeyboardInterrupt
+            stops.check()
 
         def read_scanner():
             """Keep all pulses, including several edges returned in one batch."""
@@ -525,7 +577,7 @@ def run_experiment(a):
         start_press = None  # (control, clock time, source) of a trigger key or operator press
         calibration = "Windowed preview (visual angle uncalibrated)" if a.windowed else f"Maximum eccentricity: {eccentricity:.2f} degrees"
         if a.scanner:
-            status("Connecting to scanner input...\nDo not start the scanner yet.\nEscape exits.")
+            status("Connecting to scanner input...\nDo not start the scanner yet.")
             from scanner_input import ScannerInput
             scanner = ScannerInput(a.trigger_bit, a.trigger_level)
             # Finish loading, texture uploads and refresh measurement before
@@ -544,17 +596,17 @@ def run_experiment(a):
         print(f">>> READY {RUNS[a.run-1]} | {len(rows)/RATE:.1f} s | {calibration}\n"
               f"    Starts on {scanner_wait + skip + ', or ' if scanner_wait else ''}the operator's "
               f"{controls.describe(controls.dismiss)}; then {overlay/RATE:g} s of instructions.\n"
-              "    Escape exits and saves data.", file=sys.stderr)
+              f"    {STOP_KEYS['run']} stops the run, {STOP_KEYS['session']} the session; "
+              "the data are saved.", file=sys.stderr)
         status("Waiting for trigger")
         kb.clearEvents()
         clock.reset()
         while start_trigger is None and start_press is None:
+            stops.check()
             if scanner is not None:
                 read_scanner()  # First, so a hardware-timed pulse wins a tie with a key.
             for key in kb.getKeys(waitRelease=False, clear=True):
                 control = key_control(key.name)
-                if control == "ESCAPE":
-                    raise KeyboardInterrupt
                 if start_trigger is not None:
                     continue
                 if keyboard_trigger and control == a.trigger:
@@ -640,13 +692,13 @@ def run_experiment(a):
                               "status": "presented"})
                 previous_dot = dot_id if dot_visible else None
                 current = index
-            abort = False
+            abort = stops.poll()
+            if abort:
+                responses.append({"time_s": clock.getTime(), "kind": "abort", "key": STOP_KEYS[abort],
+                                  "timing_source": "host_poll"})
             for key in kb.getKeys(waitRelease=False, clear=True):
                 control = key_control(key.name)
-                if control == "ESCAPE":
-                    abort = True
-                    responses.append({"time_s": key.rt, "kind": "abort", "key": control})
-                elif keyboard_trigger and control == a.trigger:
+                if keyboard_trigger and control == a.trigger:
                     responses.append({"time_s": key.rt, "kind": "trigger", "key": control})
                 elif control in controls.actions:
                     responses.append({"time_s": key.rt, "kind": "response", "key": control,
@@ -659,6 +711,9 @@ def run_experiment(a):
                 read_scanner()  # Hardware retained every edge since the last read.
             if ending or abort:
                 meta["status"] = "aborted" if abort else "completed"
+                if abort:
+                    meta["stopped_by"] = STOP_KEYS[abort]
+                    exit_status = SESSION_STOPPED if abort == "session" else 0
                 if abort and not ending:
                     draw_patch(False)
                     last_flip = win.flip()  # Remove stimulus immediately on abort.
@@ -667,8 +722,12 @@ def run_experiment(a):
                                   "photodiode_lit": "" if patch is None else False})
                 meta["actual_duration_s"] = last_flip-first_flip
                 break
-    except KeyboardInterrupt:
-        meta["status"] = "aborted"
+    except StopRequest as stop:  # Before the first stimulus flip.
+        meta.update(status="aborted", stopped_by=STOP_KEYS[stop.what])
+        exit_status = SESSION_STOPPED if stop.what == "session" else 0
+    except KeyboardInterrupt:  # Ctrl+C in the terminal, which stops the session script too.
+        meta.update(status="aborted", stopped_by="Ctrl+C")
+        exit_status = SESSION_STOPPED
     except Exception as exc:
         meta.update(status="error", error=f"{type(exc).__name__}: {exc}")
         raise
@@ -741,6 +800,9 @@ def run_experiment(a):
                  "photodiode_lit"], flips)
         Path(str(stem)+"_session.json").write_text(json.dumps(meta, indent=2, default=json_scalar), encoding="utf-8")
         print(f"{meta['status']}: saved {stem}_*.csv and _session.json")
+    if exit_status == SESSION_STOPPED:
+        print(f"{meta['stopped_by']}: the session stops here (exit status {SESSION_STOPPED}).", file=sys.stderr)
+    return exit_status
 
 
 def main(argv=None):
@@ -761,9 +823,9 @@ def main(argv=None):
         if rig is not None:
             print(f"Rig {rig.describe()}.")
         print(f"Output {output_stem(a)}_<date>_*.")
-    else:
-        run_experiment(a)
+        return 0
+    return run_experiment(a) or 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
