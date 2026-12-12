@@ -11,6 +11,7 @@ import csv
 from datetime import datetime, timezone
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from time import perf_counter
@@ -31,9 +32,21 @@ MASKS = {1: ("swippingBars", "bar", 1680), 2: ("swippingBars", "bar", 1680),
          3: ("rotatingWedge", "wedge", 480), 4: ("rotatingWedge", "wedge", 480),
          5: ("expendingCircles", "circle", 420), 6: ("expendingCircles", "circle", 420)}
 #: Each setting a rig file can decide: a command-line flag wins, then --rig, then this.
-DEFAULTS = {"subject": 0, "run": 1, "controls": ROOT / "controls" / "keyboard.json",
+DEFAULTS = {"subject": "0", "run": 1, "controls": ROOT / "controls" / "keyboard.json",
             "output": ROOT / "data", "screen_width": 30.0, "viewing_distance": 50.0,
             "display": 0, "windowed": False, "vsync": True, "window_size": (1024, 768)}
+#: What the experimenter presses, once the run is loaded, for it to wait for the scanner:
+#: fmri-gym's start key.
+READY_KEY = "RETURN"
+#: What the experimenter presses to stop: the run alone (the session script goes on to its next
+#: line), or the session (the script stops). With CTRL held, as in fmri-gym, so that no single
+#: stray press stops a run.
+STOP_KEYS = {"run": "CTRL+RETURN", "session": "CTRL+ESCAPE"}
+#: The exit status of a run whose session was stopped: fmri-gym's for a run that was quit. A
+#: session script that sets `set -e` stops there.
+SESSION_STOPPED = 3
+#: pyglet's key symbols and CTRL modifier (pyglet.window.key), which are X11's.
+PYGLET_RETURN, PYGLET_ENTER, PYGLET_ESCAPE, PYGLET_CTRL = 0xff0d, 0xff8d, 0xff1b, 1 << 1
 #: fmri-gym's photodiode patch colours: full contrast whatever the background.
 PATCH_LIT, PATCH_DARK = (255, 255, 255), (0, 0, 0)
 
@@ -58,8 +71,10 @@ def load_orders(assets, subject, run, lead_in=-1, duration=None):
         raise ValueError("Run must be 1-6 and subject must be a nonnegative integer.")
     order_dir = Path(assets) / "StimuliOrder"
     masks, = read_columns(order_dir / "maskOrderRetinotopy.csv", [RUNS[run-1]])
-    patterns, dots = read_columns(order_dir / f"sub-{subject:03d}_stimuliOrderRetinotopy.csv",
-                                  [f"run{run}_pattern", f"run{run}_dotColor"])
+    order = order_dir / f"sub-{subject:03d}_stimuliOrderRetinotopy.csv"
+    if not order.is_file():
+        raise ValueError(f"No stimulus order {order}: choose one that exists with --order.")
+    patterns, dots = read_columns(order, [f"run{run}_pattern", f"run{run}_dotColor"])
     if not masks or len({len(masks), len(patterns), len(dots)}) != 1:
         raise ValueError("Mask, pattern and dot schedules must be nonempty and equal length.")
     rows = np.column_stack((masks, patterns, dots)).astype(np.int32)
@@ -141,9 +156,51 @@ def photodiode_square(window_px, canvas_px, corner, size_px):
     return (x, y), side
 
 
+def bids_names(subject, session=None, order=None):
+    """The participant and the session as the other DBP tasks name them, and the participant's
+    stimulus order.
+
+    :param subject: ``sub-BC03``, ``BC03`` or a number (``3``: ``sub-003``).
+    :param session: ``ses-001``, ``001`` or a number (``1``: ``ses-001``); ``None`` or blank:
+        no session.
+    :param order: which ``assets/StimuliOrder/sub-NNN_...csv`` to play; ``None``: the number
+        in the participant's name (``sub-BC03``: 3; without one: 0).
+    :return: ``(subject label, session label or None, order)``.
+    :raises ValueError: for a name that is no BIDS label, or a negative order.
+    """
+    def label(value, prefix, digits):
+        text = str(value).strip()
+        text = text[len(prefix):] if text.lower().startswith(prefix) else text
+        if not re.fullmatch(r"[A-Za-z0-9]+", text):
+            raise ValueError(f"{value!r} is no {prefix}<label>: letters and digits only.")
+        return prefix + (f"{int(text):0{digits}d}" if text.isdigit() else text)
+    subject_label = label(subject, "sub-", 3)
+    session_label = label(session, "ses-", 3) if session is not None and str(session).strip() else None
+    if order is None:
+        order = int(re.sub(r"\D", "", subject_label) or 0)
+    if order < 0:
+        raise ValueError("The stimulus order must be a nonnegative integer.")
+    return subject_label, session_label, order
+
+
+def output_stem(a):
+    """Where a run's files go and how their names start, without the date:
+    ``<data root>/sub-XX/ses-NNN/beh/sub-XX_ses-NNN_task-<stimulus>``, the BIDS tree the other
+    DBP tasks write; no ``ses-NNN`` without ``--session``. A folder given with ``--output`` is
+    used as it is."""
+    names = [n for n in (a.subject_label, a.session_label) if n]
+    folder = a.output if a.sources["output"] == "command line" else a.output.joinpath(*names, "beh")
+    return folder / "_".join((*names, f"task-{RUNS[a.run-1]}"))
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("-s", "--subject", type=int, help="Nonnegative subject ID (default 0)")
+    p.add_argument("-s", "--subject", help="Participant: sub-BC03, BC03, or a number (3: sub-003; "
+                                           "default 0)")
+    p.add_argument("--session", help="Session: ses-001, 001 or 1; without it, no ses- folder")
+    p.add_argument("--order", type=int,
+                   help="Stimulus order file, assets/StimuliOrder/sub-NNN_... (default: the number "
+                        "in the participant's name, else 0)")
     p.add_argument("-r", "--run", type=int, choices=range(1, 7), help="Run 1-6 (default 1)")
     p.add_argument("--controls", type=Path,
                    help="Controls JSON: response bindings, start controls and on-screen labels "
@@ -152,7 +209,9 @@ def parse_args(argv=None):
                    help="fmri-gym rig JSON: display, window, screen geometry, controllers, "
                         "trigger key, output folder and photodiode patch")
     p.add_argument("--assets", type=Path, default=ROOT / "assets")
-    p.add_argument("--output", type=Path, help="Output folder (default: rig data_root, else data/)")
+    p.add_argument("--output", type=Path,
+                   help="Folder for the run's files, used as it is (default: sub-XX/ses-NNN/beh/ "
+                        "in the rig's data_root, else in data/)")
     p.add_argument("--screen-width", type=float,
                    help="Physical full display width, cm (default: rig geometry, else 30)")
     p.add_argument("--viewing-distance", type=float,
@@ -177,8 +236,8 @@ def parse_args(argv=None):
     p.add_argument("--trigger-level", type=int, choices=(0, 1), default=0, help="Active scanner level: 0=low, 1=high")
     p.add_argument("--skip-triggers", type=int, default=0, help="Ignore N fresh pulses, then start on pulse N+1")
     p.add_argument("--trigger", help="Keyboard scanner trigger key such as 5 (default: rig "
-                                     "triggers.sync.key; blank: none). A controls_to_dismiss "
-                                     "control from the operator starts the run too")
+                                     "triggers.sync.key; blank: none: the run then starts on "
+                                     "the experimenter's RETURN)")
     p.add_argument("--no-dialog", action="store_true",
                    help="Skip the settings dialog; also skipped when --subject, --run, --rig "
                         "and --controls are all given")
@@ -206,7 +265,7 @@ def apply_rig(a):
             a.sources[name] = "rig" if name in from_rig else "default"
             setattr(a, name, from_rig.get(name, default))
     # VPixx unless a rig says how its scanner starts the run; then the rig's trigger key, or
-    # none. The operator's controls_to_dismiss start it in every case.
+    # none: the experimenter's RETURN then starts it.
     a.sources["scanner"] = "command line" if a.scanner is not None else "rig" if rig else "default"
     if a.scanner is None:
         a.scanner = rig is None
@@ -227,16 +286,17 @@ def validate_args(a):
         raise ValueError("duration must be finite and greater than zero.")
     if not math.isfinite(a.instructions_duration) or a.instructions_duration < 0:
         raise ValueError("instructions_duration must be finite and zero or more.")
-    if a.subject < 0 or a.display < 0:
-        raise ValueError("Subject and display must be nonnegative.")
+    a.subject_label, a.session_label, a.order = bids_names(a.subject, a.session, a.order)
+    if a.display < 0:
+        raise ValueError("The display must be nonnegative.")
     if a.skip_triggers < 0:
         raise ValueError("skip_triggers must be nonnegative.")
     if not 0 <= a.trigger_bit <= 15 or a.trigger_level not in (0, 1):
         raise ValueError("DIN bit must be 0-15; active levels must be 0 or 1.")
     trigger = str(a.trigger).strip()
     a.trigger = control_name(trigger) if trigger else ""
-    if a.trigger == "ESCAPE":
-        raise ValueError("Escape is reserved for ending the run.")
+    if a.trigger in ("ESCAPE", "RETURN"):
+        raise ValueError(f"{a.trigger} is the experimenter's key: it cannot be the scanner's.")
     if a.trigger and a.trigger not in KEYBOARD_KEYS:
         raise ValueError(f"The scanner trigger {a.trigger} must be a keyboard key.")
 
@@ -263,6 +323,48 @@ def controller_kinds(a, rig, controls):
         raise ValueError(f"{controls.path} reads {', '.join(sorted(needed))}, which no controller "
                          f"of {', '.join(allowed)} has all of")
     return kinds
+
+
+class StopRequest(Exception):
+    """The experimenter stopped the run (``what`` = ``"run"``) or the session (``"session"``)."""
+
+    def __init__(self, what):
+        super().__init__(STOP_KEYS[what])
+        self.what = what
+
+
+class StopKeys:
+    """:data:`STOP_KEYS`, read from the window's own key events.
+
+    PsychoPy's keyboard reports a key without its modifiers, so CTRL+RETURN would be a plain
+    RETURN there. pyglet hands each key press to the window with the modifiers held, whichever
+    keyboard PsychoPy reads (Psychtoolbox's or pyglet's).
+    """
+
+    def __init__(self, win):
+        self.request = None
+        self.handle = getattr(win, "winHandle", None)
+        if self.handle is not None:
+            self.handle.push_handlers(on_key_press=self._on_key_press)
+
+    def _on_key_press(self, symbol, modifiers):
+        if not modifiers & PYGLET_CTRL:
+            return
+        if symbol == PYGLET_ESCAPE:
+            self.request = "session"
+        elif symbol in (PYGLET_RETURN, PYGLET_ENTER) and self.request is None:
+            self.request = "run"
+
+    def poll(self):
+        """``"run"``, ``"session"`` or ``None``: what the experimenter asked to stop."""
+        if self.handle is not None:
+            self.handle.dispatch_events()  # Psychtoolbox's keyboard does not read the window's events.
+        return self.request
+
+    def check(self):
+        """:raises StopRequest: when the experimenter asked to stop."""
+        if self.poll() is not None:
+            raise StopRequest(self.request)
 
 
 def json_scalar(value):
@@ -312,7 +414,7 @@ def run_experiment(a):
     # With --subject, --run, --rig and --controls all given there is nothing to ask: the
     # first screen is the window's, which ends waiting for the trigger.
     if a.dialog:
-        info = {"Subject ID": str(a.subject), "Run": [RUNS[a.run-1]] + [r for r in RUNS if r != RUNS[a.run-1]],
+        info = {"Subject ID": str(a.subject), "Session (blank = none)": a.session or "", "Run": [RUNS[a.run-1]] + [r for r in RUNS if r != RUNS[a.run-1]],
                 "Controls file": str(a.controls), "Rig file": str(a.rig or "(none)"),
                 "Screen width (cm)": a.screen_width, "Viewing distance (cm)": a.viewing_distance,
                 "Display index": a.display, "Windowed preview": a.windowed,
@@ -329,7 +431,8 @@ def run_experiment(a):
                                fixed=["Rig file"]).OK:
             return
         before = dict(vars(a))
-        a.subject = int(info["Subject ID"])
+        a.subject = str(info["Subject ID"])
+        a.session = str(info["Session (blank = none)"])
         a.run = RUNS.index(info["Run"]) + 1
         a.controls = Path(info["Controls file"])
         a.screen_width = float(info["Screen width (cm)"])
@@ -349,6 +452,9 @@ def run_experiment(a):
     validate_args(a)
     controls = load_controls(a.controls)
     kinds = controller_kinds(a, rig, controls)
+    if controls.ignored:
+        print(f"{controls.path}: not used by the retinotopy: {', '.join(controls.ignored)} (the "
+              f"scanner starts a run, after the experimenter's {READY_KEY})", file=sys.stderr)
     if rig is not None and rig.ignored:
         baseline = (" (the schedules hold their own fixation baseline)"
                     if {"start_fixation", "end_fixation"} & set(rig.ignored) else "")
@@ -358,7 +464,7 @@ def run_experiment(a):
         print("Warning: screen width or viewing distance is a default, not this display's: the "
               "visual angle is uncalibrated. Give the rig a screen geometry or pass "
               "--screen-width and --viewing-distance.", file=sys.stderr)
-    rows, dropped = load_orders(a.assets, a.subject, a.run, a.lead_in, a.duration)
+    rows, dropped = load_orders(a.assets, a.order, a.run, a.lead_in, a.duration)
     overlay = instruction_steps(rows, a.instructions_duration)
     if overlay / RATE < a.instructions_duration:
         print(f"Instructions shortened to {overlay/RATE:.2f} s, where the initial fixation "
@@ -366,9 +472,10 @@ def run_experiment(a):
     instructions = (f"{RUNS[a.run-1]} | {len(rows)/RATE:.1f} seconds\n\n"
                     f"Keep looking at the central dot.\nPress {controls.describe(controls.actions)} "
                     "whenever its color changes.")
-    a.output.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
-    stem = a.output / f"sub-{a.subject:03d}_{RUNS[a.run-1]}_{stamp}"
+    stem = output_stem(a)
+    stem = stem.with_name(f"{stem.name}_{stamp}")
+    stem.parent.mkdir(parents=True, exist_ok=True)
     meta = {k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items()}
     meta.update(upstream_commit=UPSTREAM_COMMIT, psychopy_version=psychopy.__version__,
                 run_label=RUNS[a.run-1], stimulus_rate_hz=RATE, dropped_lead_in_steps=dropped,
@@ -379,6 +486,7 @@ def run_experiment(a):
                 controls_file=controls.record(), rig_file=rig.record() if rig is not None else None)
     steps, responses, flips = [], [], []
     win = scanner = pad = patch = None
+    exit_status = 0
     scanner_events = []
     pulse_count = 0
     start_trigger = start_sync = None
@@ -396,6 +504,7 @@ def run_experiment(a):
         win.mouseVisible = False
         clock = core.Clock()
         kb = keyboard.Keyboard(clock=clock)
+        stops = StopKeys(win)
         text = visual.TextStim(win, color="white", height=24, wrapWidth=min(900, win.size[0]-60), autoLog=False)
         if rig is not None and rig.photodiode is not None:
             corner, size_px = rig.photodiode
@@ -415,8 +524,7 @@ def run_experiment(a):
             text.draw()
             draw_patch(False)
             win.flip()
-            if kb.getKeys(["escape"], waitRelease=False):
-                raise KeyboardInterrupt
+            stops.check()
 
         def read_scanner():
             """Keep all pulses, including several edges returned in one batch."""
@@ -429,7 +537,7 @@ def run_experiment(a):
                     item["pulse_number"] = pulse_count
                     if pulse_count <= a.skip_triggers:
                         item["role"] = "skipped"
-                    elif start_trigger is None and start_press is None:  # Not started by the operator.
+                    elif start_trigger is None and start_press is None:
                         item["role"] = "start"
                         start_trigger = item
                         start_sync = dict(scanner.sync)
@@ -472,39 +580,61 @@ def run_experiment(a):
             stim.setImage(compose(patterns[first_pattern], masks[first_mask], rgba), log=False)
         dot.fillColor = COLORS[first_dot]
         keyboard_trigger = not a.scanner and bool(a.trigger)
-        start_press = None  # (control, clock time, source) of a trigger key or operator press
+        start_press = None  # (control, clock time, source): the trigger key, or the experimenter's READY_KEY
         calibration = "Windowed preview (visual angle uncalibrated)" if a.windowed else f"Maximum eccentricity: {eccentricity:.2f} degrees"
         if a.scanner:
-            status("Connecting to scanner input...\nDo not start the scanner yet.\nEscape exits.")
+            status("Connecting to scanner input...\nDo not start the scanner yet.")
             from scanner_input import ScannerInput
             scanner = ScannerInput(a.trigger_bit, a.trigger_level)
-            # Finish loading, texture uploads and refresh measurement before
-            # arming. The device now retains edges even during the ready flip.
             meta.update(python_version=sys.version.split()[0], python_executable=sys.executable,
                         pypixxlib_version=scanner.package_version, din_log_mode="Classic",
                         din_log_backend=scanner.log_backend)
-            scanner.arm()
-            meta["scanner_armed_device_time_s"] = scanner.armed_time
-        # The run starts on whichever comes first: the scanner (TTL or trigger key) or the
-        # operator pressing a controls_to_dismiss control.
-        # The screen says only that; what the operator needs goes to the console.
+        # Two steps, as in fmri-gym. The run is loaded and waits for the experimenter: nothing
+        # starts it yet, so the pulses of another sequence (a localizer, a field map) pass by.
+        # On READY_KEY it waits for the scanner, and says so on screen; the scanner alone (its
+        # TTL or its trigger key) then starts it. No key or button does in its place: a run
+        # started by hand is not aligned to the acquisition, and nothing in the images says so.
+        # Without a scanner trigger (a rig whose sync mode is none) READY_KEY starts the run.
+        # What the operator needs goes to the console.
         scanner_wait = (f"scanner TTL on DIN bit {a.trigger_bit}, active {a.trigger_level}" if a.scanner
                         else f"scanner key {a.trigger}" if keyboard_trigger else "")
         skip = f" (skip {a.skip_triggers}, start on pulse {a.skip_triggers+1})" if scanner_wait else ""
         print(f">>> READY {RUNS[a.run-1]} | {len(rows)/RATE:.1f} s | {calibration}\n"
-              f"    Starts on {scanner_wait + skip + ', or ' if scanner_wait else ''}the operator's "
-              f"{controls.describe(controls.dismiss)}; then {overlay/RATE:g} s of instructions.\n"
-              "    Escape exits and saves data.", file=sys.stderr)
-        status("Waiting for trigger")
+              f"    Press {READY_KEY} to {'wait for the scanner' if scanner_wait else 'start the run (no scanner trigger)'}.\n"
+              f"    {STOP_KEYS['run']} stops the run, {STOP_KEYS['session']} the session; "
+              "the data are saved.", file=sys.stderr)
+        status("Please keep your head as still as possible.")
+        kb.clearEvents()
+        ready = False
+        while not ready:
+            stops.check()
+            ready = any(key_control(key.name) == READY_KEY
+                        for key in kb.getKeys(waitRelease=False, clear=True))
+            if pad is not None:
+                pad.read()  # Presses here are nothing; reading surfaces a disconnect.
+            if not ready:
+                core.wait(.001)
+        if scanner is not None:
+            # Armed only now: loading, texture uploads and refresh measurement are done, and
+            # the device retains edges from here, even during the waiting flip.
+            scanner.arm()
+            meta["scanner_armed_device_time_s"] = scanner.armed_time
+        if scanner_wait:
+            print(f">>> WAITING for the scanner: starts on {scanner_wait}{skip}; then "
+                  f"{overlay/RATE:g} s of instructions.", file=sys.stderr)
+            status("Waiting for scanner")  # Its check also stops on a READY_KEY that came with CTRL.
+        else:
+            stops.check()
         kb.clearEvents()
         clock.reset()
+        if not scanner_wait:
+            start_press = (READY_KEY, 0., "experimenter")
         while start_trigger is None and start_press is None:
+            stops.check()
             if scanner is not None:
                 read_scanner()  # First, so a hardware-timed pulse wins a tie with a key.
             for key in kb.getKeys(waitRelease=False, clear=True):
                 control = key_control(key.name)
-                if control == "ESCAPE":
-                    raise KeyboardInterrupt
                 if start_trigger is not None:
                     continue
                 if keyboard_trigger and control == a.trigger:
@@ -512,13 +642,8 @@ def run_experiment(a):
                     if pulse_count > a.skip_triggers:
                         start_press = (control, key.rt, "trigger_key")
                         break
-                elif control in controls.dismiss:
-                    start_press = (control, key.rt, "operator")
-                    break
-            # Presses before stimulus onset are no responses; reading surfaces disconnects.
-            for control in pad.read() if pad is not None else ():
-                if start_trigger is None and start_press is None and control in controls.dismiss:
-                    start_press = (control, clock.getTime(), "operator")
+            if pad is not None:
+                pad.read()  # Presses before stimulus onset are no responses; reading surfaces disconnects.
             if start_trigger is None and start_press is None:
                 core.wait(.001)
         meta["start_source"] = "vpixx_ttl" if start_trigger is not None else start_press[2]
@@ -590,13 +715,13 @@ def run_experiment(a):
                               "status": "presented"})
                 previous_dot = dot_id if dot_visible else None
                 current = index
-            abort = False
+            abort = stops.poll()
+            if abort:
+                responses.append({"time_s": clock.getTime(), "kind": "abort", "key": STOP_KEYS[abort],
+                                  "timing_source": "host_poll"})
             for key in kb.getKeys(waitRelease=False, clear=True):
                 control = key_control(key.name)
-                if control == "ESCAPE":
-                    abort = True
-                    responses.append({"time_s": key.rt, "kind": "abort", "key": control})
-                elif keyboard_trigger and control == a.trigger:
+                if keyboard_trigger and control == a.trigger:
                     responses.append({"time_s": key.rt, "kind": "trigger", "key": control})
                 elif control in controls.actions:
                     responses.append({"time_s": key.rt, "kind": "response", "key": control,
@@ -609,6 +734,9 @@ def run_experiment(a):
                 read_scanner()  # Hardware retained every edge since the last read.
             if ending or abort:
                 meta["status"] = "aborted" if abort else "completed"
+                if abort:
+                    meta["stopped_by"] = STOP_KEYS[abort]
+                    exit_status = SESSION_STOPPED if abort == "session" else 0
                 if abort and not ending:
                     draw_patch(False)
                     last_flip = win.flip()  # Remove stimulus immediately on abort.
@@ -617,8 +745,12 @@ def run_experiment(a):
                                   "photodiode_lit": "" if patch is None else False})
                 meta["actual_duration_s"] = last_flip-first_flip
                 break
-    except KeyboardInterrupt:
-        meta["status"] = "aborted"
+    except StopRequest as stop:  # Before the first stimulus flip.
+        meta.update(status="aborted", stopped_by=STOP_KEYS[stop.what])
+        exit_status = SESSION_STOPPED if stop.what == "session" else 0
+    except KeyboardInterrupt:  # Ctrl+C in the terminal, which stops the session script too.
+        meta.update(status="aborted", stopped_by="Ctrl+C")
+        exit_status = SESSION_STOPPED
     except Exception as exc:
         meta.update(status="error", error=f"{type(exc).__name__}: {exc}")
         raise
@@ -691,6 +823,9 @@ def run_experiment(a):
                  "photodiode_lit"], flips)
         Path(str(stem)+"_session.json").write_text(json.dumps(meta, indent=2, default=json_scalar), encoding="utf-8")
         print(f"{meta['status']}: saved {stem}_*.csv and _session.json")
+    if exit_status == SESSION_STOPPED:
+        print(f"{meta['stopped_by']}: the session stops here (exit status {SESSION_STOPPED}).", file=sys.stderr)
+    return exit_status
 
 
 def main(argv=None):
@@ -700,19 +835,20 @@ def main(argv=None):
         validate_args(a)
         controls = load_controls(a.controls)
         kinds = controller_kinds(a, rig, controls)
-        rows, dropped = load_orders(a.assets, a.subject, a.run, a.lead_in, a.duration)
+        rows, dropped = load_orders(a.assets, a.order, a.run, a.lead_in, a.duration)
         patterns, masks, _ = preload(a.assets, a.run, rows)
-        start = ("VPixx DIN trigger or " if a.scanner else f"scanner key {a.trigger} or " if a.trigger
-                 else "") + f"operator {controls.describe(controls.dismiss)}"
+        start = ("the VPixx DIN trigger, after " if a.scanner else f"scanner key {a.trigger}, after "
+                 if a.trigger else "") + f"the experimenter's {READY_KEY}"
         print(f"Validated {RUNS[a.run-1]}: {len(rows)} steps, {len(rows)/RATE:.3f} s; "
               f"{len(patterns)} patterns, {len(masks)} masks; {dropped} baseline steps removed.\n"
               f"Controls {controls.path}: responses {controls.describe(controls.actions)}; "
               f"controller {' or '.join(kinds) if kinds else 'none needed'}; starts on {start}.")
         if rig is not None:
-            print(f"Rig {rig.describe()}; output {a.output}.")
-    else:
-        run_experiment(a)
+            print(f"Rig {rig.describe()}.")
+        print(f"Output {output_stem(a)}_<date>_*.")
+        return 0
+    return run_experiment(a) or 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

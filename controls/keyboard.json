@@ -1,6 +1,5 @@
 {
-  "# what": "Keyboard only: Space is the fixation-task response and the operator's start key on the waiting screen.",
+  "# what": "Keyboard only: Space is the fixation-task response. It does not start a run: the scanner does, after the experimenter's RETURN.",
   "controls": {"SPACE": 0},
-  "controls_to_dismiss": ["SPACE"],
   "labels": {"SPACE": "Space"}
 }

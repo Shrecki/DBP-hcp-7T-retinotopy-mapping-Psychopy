@@ -4,14 +4,14 @@ A **controls file** (``--controls``) binds the participant's controls::
 
     {
         "controls": {"CONTROLLER_BUTTON_A": 0},
-        "controls_to_dismiss": ["CONTROLLER_BUTTON_A", "SPACE"],
         "labels": {"CONTROLLER_BUTTON_A": "A"}
     }
 
 - ``controls`` (required): each control that counts as a fixation-task
   response, mapped to the action code logged with each press of it.
-- ``controls_to_dismiss`` (default ``["SPACE"]``): the operator's controls
-  that dismiss the "Waiting for trigger" screen and start the run. The scanner
+- ``controls_to_dismiss``: read by fmri-gym, not here. No control starts a run
+  in the scanner's place: it starts on the scanner's trigger, after the
+  experimenter's RETURN (on that RETURN, on a rig without a trigger). The scanner
   (its VPixx TTL or trigger key) starts it too: whichever comes first.
 - ``labels`` (optional): how a control is named on screen; without one, its
   name without ``CONTROLLER_BUTTON_``/``CONTROLLER_AXIS_``.
@@ -33,8 +33,8 @@ A **rig file** (``--rig``) is an fmri-gym rig file
   (``width_cm``, ``height_cm``, ``distance_cm``) for the visual angle;
 - ``inputs``: which controllers the participant may answer with;
 - ``triggers``: ``sync`` ``wait`` starts the run on the key the scanner types
-  (``sync.key``, fmri-gym's default ``EQUALS``) or the operator's
-  ``controls_to_dismiss``; ``none`` on the operator's alone; ``send`` cannot
+  (``sync.key``, fmri-gym's default ``EQUALS``), after the experimenter's
+  RETURN; ``none`` on that RETURN; ``send`` cannot
   start a retinotopy run;
 - ``data_root``: the output folder;
 - ``photodiode_patch``: the square under the rig's photodiode.
@@ -97,9 +97,14 @@ def control_name(name) -> str:
     return canonical
 
 
-def key_control(psychopy_key: str) -> str | None:
+def key_control(psychopy_key) -> str | None:
     """The control a key PsychoPy reports is (``equal``: ``EQUALS``); ``None`` for a key
-    fmri-gym does not name (Caps Lock, Command...)."""
+    fmri-gym does not name (Caps Lock, Command...).
+
+    Without Psychtoolbox (its PsychHID does not load on macOS), PsychoPy's keyboard reads
+    pyglet's events and names a key ``[name, time]``: the name is its first item."""
+    if isinstance(psychopy_key, (list, tuple)):
+        psychopy_key = psychopy_key[0] if psychopy_key else ""
     name = _PSYCHOPY_KEYS.get(psychopy_key, str(psychopy_key).upper())
     return name if name in KEYBOARD_KEYS else None
 
@@ -126,6 +131,11 @@ def _load_json(path, what: str) -> dict:
 
 
 # -- Controls file ----------------------------------------------------------------------
+#: What an fmri-gym controls file may say that a retinotopy run does not use: no control
+#: starts a run in the scanner's place.
+CONTROLS_IGNORED = ("controls_to_dismiss",)
+
+
 @dataclass(frozen=True)
 class Controls:
     """A controls file, checked, every name in fmri-gym's spelling."""
@@ -133,26 +143,26 @@ class Controls:
     path: str
     #: each response control -> the action code logged with it
     actions: dict
-    #: the controls that start a run no scanner trigger starts
-    dismiss: tuple
     #: control -> its name on screen
     labels: dict
+    #: the keys of the file that the run does not use (:data:`CONTROLS_IGNORED`)
+    ignored: tuple = ()
 
     def label(self, control: str) -> str:
         return self.labels.get(control, short_name(control))
 
     def describe(self, controls) -> str:
-        """``A``, ``A or Space``, ``Y, B or A``."""
+        """``A``, ``A or B``, ``Y, B or A``."""
         names = list(dict.fromkeys(self.label(c) for c in controls))
         return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
 
     def controller_controls(self) -> frozenset:
         """The controls of a controller that the run reads."""
-        return frozenset(c for c in (*self.actions, *self.dismiss) if c not in KEYBOARD_KEYS)
+        return frozenset(c for c in self.actions if c not in KEYBOARD_KEYS)
 
     def record(self) -> dict:
         return {"path": self.path, "controls": dict(self.actions),
-                "controls_to_dismiss": list(self.dismiss), "labels": dict(self.labels)}
+                "labels": dict(self.labels), "ignored": list(self.ignored)}
 
 
 def _participant_control(name, where: str, problems: list):
@@ -206,15 +216,6 @@ def load_controls(path) -> Controls:
                 actions[control] = code
         if not actions and not problems:
             problems.append('"controls": binds no control')
-    dismiss = ()
-    raw_dismiss = d.get("controls_to_dismiss", ["SPACE"])
-    if not isinstance(raw_dismiss, list) or not raw_dismiss:
-        problems.append(f'"controls_to_dismiss": expected a list of control names, '
-                        f"got {raw_dismiss!r}")
-    else:
-        dismiss = tuple(dict.fromkeys(
-            c for c in (_participant_control(n, '"controls_to_dismiss"', problems)
-                        for n in raw_dismiss) if c is not None))
     labels = {}
     raw_labels = d.get("labels", {})
     if not isinstance(raw_labels, dict):
@@ -232,7 +233,8 @@ def load_controls(path) -> Controls:
                 labels[control] = text
     if problems:
         raise ValueError(f"{path}: " + "; ".join(problems))
-    return Controls(path=str(path), actions=actions, dismiss=dismiss, labels=labels)
+    return Controls(path=str(path), actions=actions, labels=labels,
+                    ignored=tuple(k for k in CONTROLS_IGNORED if k in d))
 
 
 # -- Rig file ---------------------------------------------------------------------------
