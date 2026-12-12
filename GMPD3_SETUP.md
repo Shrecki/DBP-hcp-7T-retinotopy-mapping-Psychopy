@@ -1,6 +1,6 @@
 # Retinotopy with the Current Designs GMPD3
 
-Copy the Python application files and the `controls/` folder beside the existing assets folder in a copy of the retinotopy repository. `controls/gmpd3.json` uses the six physical buttons for the fixation task. Set the Current Designs 932 interface to USB joystick mode. Install pygame 2 in the same Python environment that launches PsychoPy:
+Copy the Python application files and the `controls/` folder beside the existing assets folder in a copy of the retinotopy repository. `controls/gmpd3.json` makes A the response of the fixation task; to answer with another button, change its `controls` (README, Controls file). Set the Current Designs 932 interface to USB joystick mode. Install pygame 2 in the same Python environment that launches PsychoPy:
 
     python3 -m pip install "pygame>=2,<3"
 
@@ -14,6 +14,6 @@ Press the six buttons, confirm CONTROLLER_BUTTON_Y, CONTROLLER_BUTTON_B, CONTROL
 
 At Glasgow, enable “Use VPixx for scanner trigger” and select the projector display and your validated DIN settings. At other labs, disable the checkbox, or pass an fmri-gym rig file with --rig, which sets the display, screen geometry and scanner key. The waiting-for-trigger screen starts the run on the scanner's trigger or the operator's Space (the file's controls_to_dismiss), whichever comes first. For scanners that emit keyboard pulses, enter the actual key (e.g. 5). Skip initial scanner pulses applies to TTL or a configured keyboard pulse, while the operator's start needs one press. Other trigger interfaces require their own adapter. Leave duration blank for a full run. With --subject, --run, --rig and --controls all given, no dialog opens and the run goes straight to the waiting-for-trigger screen.
 
-Participant presses appear in *_responses.csv with kind response, key naming the control, and action its code in controls/gmpd3.json (0 to 5, the SDL button number). Time is the host polling time relative to the first flip, with frame-level timing quantisation. With VPixx enabled, *_scanner.csv records trigger edges. With a configured keyboard trigger, subsequent keyboard pulses appear in *_responses.csv as trigger events. The projector uses the normal PsychoPy display selection in either mode. Only VPixx sites require pypixxlib.
+Participant presses appear in *_responses.csv with kind response, key naming the control, and action its code in controls/gmpd3.json (0 for A). A press of a button the file does not bind is not recorded. Time is the host polling time relative to the first flip, with frame-level timing quantisation. With VPixx enabled, *_scanner.csv records trigger edges. With a configured keyboard trigger, subsequent keyboard pulses appear in *_responses.csv as trigger events. The projector uses the normal PsychoPy display selection in either mode. Only VPixx sites require pypixxlib.
 
 From the project folder, run the synthetic tests with python3 -m unittest -v test_scanner.

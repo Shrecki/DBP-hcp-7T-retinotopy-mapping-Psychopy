@@ -282,7 +282,8 @@ class ControlsFileTests(unittest.TestCase):
     def test_shipped_controls_files_load(self):
         self.assertEqual(cf.load_controls(KEYBOARD_CONTROLS).actions, {"SPACE": 0})
         gmpd3 = cf.load_controls(GMPD3_CONTROLS)
-        self.assertEqual(gmpd3.controller_controls(), ci.CONTROLS[ci.GMPD3])
+        self.assertEqual(gmpd3.actions, {"CONTROLLER_BUTTON_A": 0})  # One response button.
+        self.assertEqual(gmpd3.describe(gmpd3.actions), "A")
         self.assertEqual(gmpd3.dismiss, ("SPACE",))  # The operator's, never the participant's.
 
     def test_every_problem_is_named(self):
@@ -591,7 +592,8 @@ class RuntimeTests(unittest.TestCase):
                 state.pad_reads += 1
                 if pad_start and not state.started and state.pad_reads == 3:
                     return ["CONTROLLER_BUTTON_A"]
-                return ["CONTROLLER_BUTTON_A"] if state.started and state.frames == 5 else []
+                # B then A: only the button the controls file binds is a response.
+                return ["CONTROLLER_BUTTON_B", "CONTROLLER_BUTTON_A"] if state.started and state.frames == 5 else []
             def close(self): pass
 
         scanner_module = ModuleType("scanner_input")
@@ -653,7 +655,7 @@ class RuntimeTests(unittest.TestCase):
         box = [event for event in result["responses"] if event["kind"] == "response"]
         self.assertEqual(len(box), 1)
         self.assertEqual(box[0]["timing_source"], "host_poll")
-        self.assertEqual((box[0]["key"], box[0]["action"]), ("CONTROLLER_BUTTON_A", "4"))
+        self.assertEqual((box[0]["key"], box[0]["action"]), ("CONTROLLER_BUTTON_A", "0"))
         self.assertEqual(result["meta"]["response_devices"], ["keyboard", ci.GMPD3])
         self.assertFalse(any(e["kind"].startswith("box") for e in result["scanner"]))
         self.assertGreater(result["meta"]["scanner_trigger_to_first_flip_s_estimate"], 0.)

@@ -14,7 +14,7 @@ retinotopy_gmpd3/
 ├── scanner_input.py           # VPixx digital-input logging and standalone monitor
 ├── controls/
 │   ├── keyboard.json          # Default: Space responds and is the operator's start key
-│   └── gmpd3.json             # All six GMPD3 buttons respond; the operator's Space starts
+│   └── gmpd3.json             # GMPD3: A responds; the operator's Space starts
 ├── test_scanner.py            # Synthetic input and experiment runtime tests
 ├── GMPD3_SETUP.md             # Additional device and lab setup notes
 ├── requirements-original.txt  # Original environment snapshot
@@ -223,7 +223,7 @@ Once the trigger arrives, the run's clock starts and the instructions (for examp
 
 The two bar runs share the supplied mask schedule and use their respective subject-specific pattern and dot-color columns. Orders `0` through `100` have bundled files. A participant plays the order of the number in their name (`sub-BC03`: order 3; a name without a number: order 0), or the one given with `--order`. Another order requires a corresponding `sub-NNN_stimuliOrderRetinotopy.csv` file.
 
-Participants keep looking at the central dot and press a response button whenever its color changes. Dot-color IDs are `0 = white`, `1 = black`, and `2 = red`. During blank mask periods, the fixation dot and grid remain visible, except under the instructions. A dot-color change hidden by the instructions is not counted as a change. Every press of a control bound in the controls file's `controls` is logged (all six buttons with `controls/gmpd3.json`); the program does not assign a correct button or calculate task accuracy.
+Participants keep looking at the central dot and press a response button whenever its color changes. Dot-color IDs are `0 = white`, `1 = black`, and `2 = red`. During blank mask periods, the fixation dot and grid remain visible, except under the instructions. A dot-color change hidden by the instructions is not counted as a change. Every press of a control bound in the controls file's `controls` is logged: one button, A, with `controls/gmpd3.json`, and Space with `controls/keyboard.json`. To answer with another button, bind it there in place of A ([Controls file](#controls-file---controls)); the program does not assign a correct button or calculate task accuracy.
 
 ### Stimulus motion
 
